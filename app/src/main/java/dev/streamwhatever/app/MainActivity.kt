@@ -10,7 +10,9 @@ import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
 import android.text.InputType
+import android.view.InputDevice
 import android.util.Log
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -37,8 +39,9 @@ import java.util.Locale
  * Remote mapping:
  *   D-pad / Select   focus mode: move between page nodes and activate them
  *                    pointer mode: move a cursor and click
- *   Menu             short press toggles focus <-> pointer, long press opens settings
- *   Back             leave fullscreen video, else browser back, else exit (press twice)
+ *   Menu             short press toggles focus <-> pointer, long press opens the menu
+ *   Back             leave fullscreen video, else browser back, else exit (press twice);
+ *                    long press opens the menu (mode switch + settings) on remotes without Menu
  *   Play/Pause, Rewind, Fast-forward   control the page's video
  */
 class MainActivity : Activity() {
@@ -57,7 +60,8 @@ class MainActivity : Activity() {
     private var pointerMode = false
     private var menuDownAt = 0L
     private var menuLongFired = false
-    private var backDown = false
+    private var backDownAt = 0L
+    private var backLongFired = false
     private var lastBackAt = 0L
     private var lastMoveAt = 0L
     private var toast: Toast? = null
@@ -296,8 +300,26 @@ class MainActivity : Activity() {
         val keyCode = KeyEvent.keyCodeFromString("KEYCODE_" + spec.substringBefore(':'))
         val millis = spec.substringAfter(':', "1000").toLongOrNull() ?: 1000L
         if (keyCode == KeyEvent.KEYCODE_UNKNOWN) return
-        dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-        webView.postDelayed({ dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode)) }, millis)
+        // Optional `--ei device <id>` attributes the key to a real input device (see `dumpsys input`).
+        val deviceId = intent.getIntExtra("device", KeyCharacterMap.VIRTUAL_KEYBOARD)
+        val start = SystemClock.uptimeMillis()
+        fun key(action: Int, repeat: Int) = KeyEvent(
+            start, SystemClock.uptimeMillis(), action, keyCode, repeat, 0, deviceId, 0, 0, InputDevice.SOURCE_KEYBOARD,
+        )
+        dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, 0))
+        // Then auto-repeat the way a held remote key does: after 400 ms, every 50 ms, until release.
+        var repeat = 0
+        val tick = object : Runnable {
+            override fun run() {
+                if (SystemClock.uptimeMillis() - start >= millis) {
+                    dispatchKeyEvent(key(KeyEvent.ACTION_UP, 0))
+                } else {
+                    dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, ++repeat))
+                    webView.postDelayed(this, 50)
+                }
+            }
+        }
+        webView.postDelayed(tick, minOf(400L, millis))
     }
 
     // ------------------------------------------------------------------ keys
@@ -307,15 +329,7 @@ class MainActivity : Activity() {
         when (event.keyCode) {
             KeyEvent.KEYCODE_MENU -> return onMenuKey(event)
 
-            KeyEvent.KEYCODE_BACK -> {
-                if (down) {
-                    backDown = true
-                } else if (backDown) {
-                    backDown = false
-                    if (!event.isCanceled) onBack()
-                }
-                return true
-            }
+            KeyEvent.KEYCODE_BACK -> return onBackKey(event)
 
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                 if (down && event.repeatCount == 0) {
@@ -336,11 +350,50 @@ class MainActivity : Activity() {
         }
 
         if (pointerMode) {
-            if (pointer.onKey(event)) return true
+            if (pointer.onKey(enterAsSelect(event))) return true
         } else if (!prefs.siteKeys) {
-            if (onFocusKey(event)) return true
+            if (onFocusKey(enterAsSelect(event))) return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * Some Android TV remotes and boxes send Enter for the centre button instead of DPAD_CENTER.
+     * Treat that as Select, but leave Enter from a real keyboard or the on-screen keyboard alone
+     * so it can still submit forms.
+     */
+    private fun enterAsSelect(event: KeyEvent): KeyEvent {
+        if (event.keyCode != KeyEvent.KEYCODE_ENTER && event.keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) return event
+        if (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0) return event
+        val device = event.device ?: return event
+        if (device.isVirtual || device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) return event
+        return KeyEvent(
+            event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER, event.repeatCount,
+            event.metaState, event.deviceId, event.scanCode, event.flags, event.source,
+        )
+    }
+
+    /**
+     * Short press goes back. Holding opens the menu: most Android TV / Google TV remotes have no
+     * Menu button, so this is their way to switch modes and reach settings.
+     */
+    private fun onBackKey(event: KeyEvent): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                backDownAt = now
+                backLongFired = false
+            } else if (!backLongFired && backDownAt != 0L && now - backDownAt >= LONG_PRESS_MS) {
+                backLongFired = true
+                openSettings()
+            }
+        } else if (backDownAt != 0L) {
+            val heldFor = now - backDownAt
+            backDownAt = 0L
+            if (backLongFired || event.isCanceled) return true
+            if (heldFor >= LONG_PRESS_MS) openSettings() else onBack()
+        }
+        return true
     }
 
     private fun onFocusKey(event: KeyEvent): Boolean {
@@ -436,7 +489,13 @@ class MainActivity : Activity() {
     private fun openSettings() {
         pointer.releaseKeys()
         val url = prefs.startUrl
+        val otherMode = when {
+            !pointerMode -> "pointer"
+            prefs.siteKeys -> "site keys"
+            else -> "focus"
+        }
         val items = arrayOf(
+            "Switch to $otherMode mode",
             "Site URL: " + url.ifBlank { "(not set)" },
             "D-pad without pointer: " + if (prefs.siteKeys) "site's own key handling" else "focus ring",
             "User agent: " + if (prefs.desktopUserAgent) "desktop" else "device default",
@@ -449,27 +508,28 @@ class MainActivity : Activity() {
             .setTitle(getString(R.string.app_name) + " settings")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> askForUrl()
-                    1 -> {
+                    0 -> toggleMode()
+                    1 -> askForUrl()
+                    2 -> {
                         prefs.siteKeys = !prefs.siteKeys
                         applyMode(announce = false)
                         openSettings()
                     }
-                    2 -> {
+                    3 -> {
                         prefs.desktopUserAgent = !prefs.desktopUserAgent
                         applyUserAgent()
                         webView.reload()
                         openSettings()
                     }
-                    3 -> {
+                    4 -> {
                         val next = PAGE_WIDTHS[(PAGE_WIDTHS.indexOf(prefs.pageWidth) + 1) % PAGE_WIDTHS.size]
                         prefs.pageWidth = next
                         webView.reload()
                         openSettings()
                     }
-                    4 -> webView.reload()
-                    5 -> loadStartPage()
-                    6 -> clearSiteData()
+                    5 -> webView.reload()
+                    6 -> loadStartPage()
+                    7 -> clearSiteData()
                 }
             }
             .setNegativeButton("Close", null)
