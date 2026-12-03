@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stream-whatever</title>
+<style>
+  html, body { margin: 0; background: #0f1218; color: #e8ecf3; font: 20px/1.45 sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 36px 40px 80px; }
+  h1 { font-size: 34px; margin: 0 0 6px; }
+  h2 { font-size: 22px; margin: 34px 0 12px; color: #9fb3c8; font-weight: 600; }
+  p { margin: 8px 0; color: #b9c3d0; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 7px 10px; border-bottom: 1px solid #232a36; vertical-align: top; }
+  td:first-child { white-space: nowrap; color: #fff; font-weight: 600; width: 1%; }
+  .cta { display: inline-block; margin-top: 18px; padding: 14px 26px; border-radius: 10px;
+         background: #1e9bff; color: #fff; text-decoration: none; font-weight: 700; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .tile { display: block; height: 96px; border-radius: 10px; background: #1b2230; color: #e8ecf3;
+          text-decoration: none; text-align: center; line-height: 96px; font-weight: 600; }
+  .tile.on { background: #2a6b3c; }
+  .row { display: flex; gap: 14px; margin-top: 14px; align-items: center; }
+  .fake { padding: 12px 20px; border-radius: 10px; background: #33261b; cursor: pointer; }
+  input[type=text] { flex: 1; font: inherit; padding: 12px 14px; border-radius: 10px; border: 1px solid #344052;
+                     background: #0b0e13; color: #fff; }
+  #status { margin-top: 14px; padding: 10px 14px; border-radius: 8px; background: #171c26; font: 16px monospace; color: #8fe3a6; }
+  .filler { height: 620px; margin-top: 30px; border: 1px dashed #2c3545; border-radius: 10px;
+            display: flex; align-items: center; justify-content: center; color: #55627a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>stream-whatever</h1>
+  <p>No site is configured yet. Set one, then this page is replaced by your site on every launch.</p>
+  <a class="cta" id="settings" href="streamwhatever://settings">Set site URL</a>
+
+  <h2>Remote</h2>
+  <table>
+    <tr><td>Menu</td><td>Switch between focus mode and pointer mode</td></tr>
+    <tr><td>Hold Menu</td><td>Settings: site URL, user agent, page width, clear data</td></tr>
+    <tr><td>D-pad</td><td>Focus mode: jump between links and controls. Pointer mode: move the cursor; push against an edge to scroll</td></tr>
+    <tr><td>Select</td><td>Click. In pointer mode, hold and move to drag</td></tr>
+    <tr><td>Back</td><td>Leave fullscreen, go back a page, or exit</td></tr>
+    <tr><td>Play / Rew / FF</td><td>Play or pause the video, seek 10 seconds</td></tr>
+  </table>
+
+  <h2>Try it</h2>
+  <div class="grid" id="grid"></div>
+  <div class="row">
+    <div class="fake" id="fake">Plain div with a click handler</div>
+    <input type="text" id="text" placeholder="Text field">
+  </div>
+  <div id="status">ready</div>
+
+  <div class="filler">scroll past me</div>
+  <p><a class="cta" id="bottom" href="#top">Bottom link</a></p>
+</main>
+<script>
+  var statusEl = document.getElementById('status');   // not `status`: window.status is a built-in string
+  var last = 'ready', mouse = '';
+  function show() { statusEl.textContent = last + (mouse ? '   |   ' + mouse : ''); }
+  function log(msg) { last = msg; show(); }
+  var grid = document.getElementById('grid');
+  for (var i = 1; i <= 8; i++) {
+    (function (n) {
+      var a = document.createElement('a');
+      a.className = 'tile'; a.href = '#'; a.id = 'tile' + n; a.textContent = 'Tile ' + n;
+      a.addEventListener('click', function (e) { e.preventDefault(); a.classList.toggle('on'); log('click tile ' + n); });
+      a.addEventListener('focus', function () { log('focus tile ' + n); });
+      grid.appendChild(a);
+    })(i);
+  }
+  document.getElementById('fake').addEventListener('click', function () { log('click plain div'); });
+  document.getElementById('bottom').addEventListener('click', function (e) { e.preventDefault(); log('click bottom link'); });
+  var moves = 0;
+  document.addEventListener('mousemove', function (e) { moves++; mouse = 'mouse ' + Math.round(e.clientX) + ',' + Math.round(e.clientY) + ' (' + moves + ')'; show(); });
+</script>
+</body>
+</html>

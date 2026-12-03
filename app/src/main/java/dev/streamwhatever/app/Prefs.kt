@@ -1,0 +1,36 @@
+package dev.streamwhatever.app
+
+import android.content.Context
+
+/** Runtime settings. Build-time defaults come from BuildConfig (see app/build.gradle.kts). */
+class Prefs(context: Context) {
+
+    private val sp = context.getSharedPreferences("stream_whatever", Context.MODE_PRIVATE)
+
+    /** Site the wrapper opens on launch. Blank means "show the built-in welcome page". */
+    var startUrl: String
+        get() = sp.getString(KEY_URL, null) ?: BuildConfig.START_URL
+        set(value) = sp.edit().putString(KEY_URL, value).apply()
+
+    /** true: D-pad keys go straight to the page (for sites that already handle arrow keys). */
+    var siteKeys: Boolean
+        get() = sp.getBoolean(KEY_SITE_KEYS, false)
+        set(value) = sp.edit().putBoolean(KEY_SITE_KEYS, value).apply()
+
+    /** true: send a desktop Chrome user agent instead of the device's mobile WebView one. */
+    var desktopUserAgent: Boolean
+        get() = sp.getBoolean(KEY_DESKTOP_UA, true)
+        set(value) = sp.edit().putBoolean(KEY_DESKTOP_UA, value).apply()
+
+    /** Forced layout width in CSS px. 0 = whatever the page asks for. */
+    var pageWidth: Int
+        get() = sp.getInt(KEY_PAGE_WIDTH, 0)
+        set(value) = sp.edit().putInt(KEY_PAGE_WIDTH, value).apply()
+
+    private companion object {
+        const val KEY_URL = "start_url"
+        const val KEY_SITE_KEYS = "site_keys"
+        const val KEY_DESKTOP_UA = "desktop_ua"
+        const val KEY_PAGE_WIDTH = "page_width"
+    }
+}
