@@ -103,14 +103,3 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity --es hold DPAD_DOWN:1
 ```
 
 Add `--ei device <id>` to attribute the key to a real input device (ids are in `adb shell dumpsys input`), for example to simulate a remote whose centre button sends Enter.
-
-## Tested on
-
-| Device | What was checked |
-|---|---|
-| Fire TV `AFTTI43`, Fire OS 7, Amazon WebView 138 | Both modes, edge scroll, hover fallback, media keys, fullscreen, pop-up filter, settings. Predates the hold-Back and Enter-as-Select changes. |
-| Google TV emulator, Android 14, WebView 113 | Focus mode, pointer mode, hold-Back menu and mode switch, Enter-as-Select |
-
-Keys were injected over ADB in every case; no physical remote has been used. The launcher tile on Google's own launcher is unchecked, because the emulator's launcher lists no apps without a Google sign-in.
-
-`assembleRelease` has no signing config; add one before distributing outside ADB sideloading.
