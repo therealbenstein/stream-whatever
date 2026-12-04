@@ -52,39 +52,6 @@ With no URL baked in, first launch shows a welcome page and you set the site in 
 
 Different `appId`s install side by side. Replace `app/src/main/res/drawable/banner.xml` (320x180) for a custom launcher tile.
 
-### Release builds (GitHub Actions)
-
-`.github/workflows/release.yml` builds a signed release APK on a GitHub-hosted runner.
-
-- **Push a tag** `v1.2.0`: builds version 1.2.0 and attaches `stream-whatever-1.2.0.apk` (plus a `.sha256`) to a GitHub Release for that tag.
-- **Run workflow** (Actions tab, manual): builds the chosen branch and leaves the APK as a workflow artifact. The inputs `start_url`, `app_name` and `app_id` stamp out a per-site app, same as the `-P` flags above.
-
-`versionCode` is the workflow run number, so each CI build installs over the previous one.
-
-One-time setup: create a keystore and store it as repository secrets. Keep the keystore file somewhere safe outside the repo; an update only installs over an app signed with the same key.
-
-```bash
-keytool -genkeypair -v -keystore ~/stream-whatever-release.keystore -storetype PKCS12 -alias stream-whatever -keyalg RSA -keysize 4096 -validity 10000
-```
-
-```bash
-base64 -i ~/stream-whatever-release.keystore | gh secret set RELEASE_KEYSTORE_BASE64
-```
-
-```bash
-gh secret set RELEASE_KEYSTORE_PASSWORD
-```
-
-```bash
-gh secret set RELEASE_KEY_ALIAS --body stream-whatever
-```
-
-`RELEASE_KEY_PASSWORD` is optional and defaults to the keystore password (a PKCS12 keystore uses one password for both). Optional repository *variables* `START_URL`, `APP_NAME` and `APP_ID` bake a site into tag builds.
-
-Debug and release builds are signed with different keys, so switching between them on a TV needs an uninstall first (`adb uninstall dev.streamwhatever.app`), which also clears the saved site URL and cookies.
-
-To build a signed release locally, put `releaseKeystoreFile`, `releaseKeystorePassword` and `releaseKeyAlias` in `~/.gradle/gradle.properties` (not the repo) and run `./gradlew assembleRelease`. Without them the build produces `app-release-unsigned.apk`, which cannot be installed.
-
 ### Open a URL without saving it
 
 ```bash
