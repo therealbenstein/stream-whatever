@@ -108,3 +108,13 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity --es hold DPAD_DOWN:1
 ```
 
 Add `--ei device <id>` to attribute the key to a real input device (ids are in `adb shell dumpsys input`), for example to simulate a remote whose centre button sends Enter.
+
+## License
+
+Copyright (C) 2026 Benjamin Stein
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+The full text is in [LICENSE](LICENSE). The Gradle wrapper files (`gradlew`, `gradlew.bat`, `gradle/wrapper/`) are from the Gradle project and stay under the Apache License 2.0.
