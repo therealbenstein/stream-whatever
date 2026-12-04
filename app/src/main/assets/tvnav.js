@@ -7,6 +7,8 @@
  *   activate()        ->  'tap:<xFraction>,<yFraction>' (native side taps there) | 'focused' | 'media'
  *   media(action)     'toggle' | 'ff' | 'rw'  ->  'ok' | 'none'
  *   hover(xf, yf)     pointer-mode hover fallback at a screen fraction  ->  'native' | 'ok' | 'none'
+ *   corner()          fullscreen-button spot of the player on screen  ->  'tap:<xf>,<yf>' | 'wait' | 'none'
+ *   fullscreenPlayer()  arm a fullscreen request for the player; native side taps to fire it  ->  'tap:..' | 'none'
  *
  * Written in ES5 so it also runs on the older WebViews that ship with early Fire OS.
  */
@@ -28,6 +30,10 @@
   var CACHE_MS = 2000;
   var RING_PAD = 4;
   var SEEK_SECONDS = 10;
+  var CORNER_DX = 24;            // CSS px in from a player's right / bottom edge: lands on the
+  var CORNER_DY = 22;            // last button of the control bar in the common web players
+  var CORNER_MIN_W = 200;        // ignore ad and tracking frames
+  var CORNER_MIN_H = 110;
 
   var enabled = false;
   var current = null;
@@ -506,6 +512,99 @@
     return 'tap:' + fx.toFixed(5) + ',' + fy.toFixed(5);
   }
 
+  // ---------------------------------------------------------------- player corner
+
+  var PLAYER_TAGS = /^(IFRAME|VIDEO|EMBED|OBJECT)$/;
+
+  function visibleArea(r) {
+    var w = Math.min(r.right, vw()) - Math.max(r.left, 0);
+    var h = Math.min(r.bottom, vh()) - Math.max(r.top, 0);
+    return w > 0 && h > 0 ? w * h : 0;
+  }
+
+  /** The player the corner tap is aimed at: fullscreen element, else the focused one, else the biggest on screen. */
+  function findPlayer() {
+    var fs = fullscreenEl();
+    if (fs) return fs;
+    if (current && connected(current) && PLAYER_TAGS.test(current.tagName)) return current;
+    var els = document.querySelectorAll('iframe,video,embed,object');
+    var best = null, bestScore = 0;
+    for (var i = 0; i < els.length; i++) {
+      var r = els[i].getBoundingClientRect();
+      if (r.width < CORNER_MIN_W || r.height < CORNER_MIN_H) continue;
+      var cs = getComputedStyle(els[i]);
+      if (cs.visibility !== 'visible' || cs.display === 'none') continue;
+      // Whatever is on screen wins; a player scrolled out of view only counts when nothing is.
+      var seen = visibleArea(r);
+      var score = seen > 0 ? 1e12 + seen : r.width * r.height;
+      if (score > bestScore) { bestScore = score; best = els[i]; }
+    }
+    return best || findVideo();   // findVideo also looks inside shadow roots
+  }
+
+  /**
+   * Where a player's fullscreen button nearly always sits: the right end of the control bar,
+   * just inside the bottom-right corner. Works for players in cross-origin iframes, which the
+   * focus ring cannot see into.  ->  'tap:<xf>,<yf>' | 'wait' (scrolling it into view) | 'none'
+   */
+  function corner() {
+    var el = findPlayer();
+    if (!el) return 'none';
+    var r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return 'none';
+    var x = r.right - Math.min(CORNER_DX, r.width / 4);
+    var y = r.bottom - Math.min(CORNER_DY, r.height / 4);
+    if (x < 0 || y < 0 || x >= vw() || y >= vh()) {
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { el.scrollIntoView(); }
+      follow(600);
+      return 'wait';
+    }
+    var vv = window.visualViewport;
+    var fx = vv ? (x - vv.offsetLeft) / vv.width : x / vw();
+    var fy = vv ? (y - vv.offsetTop) / vv.height : y / vh();
+    return 'tap:' + fx.toFixed(5) + ',' + fy.toFixed(5);
+  }
+
+  // ---------------------------------------------------------------- player fullscreen
+
+  var catcher = null;
+
+  function dropCatcher() {
+    if (catcher && catcher.parentNode) catcher.parentNode.removeChild(catcher);
+    catcher = null;
+  }
+
+  /**
+   * Fullscreen the player element itself (the iframe or video) from this document, so nothing
+   * inside a cross-origin player has to be found or clicked. The Fullscreen API only works from a
+   * user gesture, which script injected by the app does not have: a transparent catcher is laid
+   * over the page, the native side taps it, and the request is made from that tap's handler.
+   *   ->  'tap:<xf>,<yf>' | 'none'
+   */
+  function fullscreenPlayer() {
+    var el = findPlayer();
+    if (!el) return 'none';
+    dropCatcher();
+    var c = catcher = document.createElement('div');
+    c.setAttribute('aria-hidden', 'true');
+    c.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;margin:0;padding:0;' +
+      'border:0;background:transparent;z-index:2147483647;pointer-events:auto;';
+    c.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (c === catcher) dropCatcher();
+      var request = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitEnterFullscreen;
+      if (!request) return;
+      try {
+        var p = request.call(el);
+        if (p && p.catch) p.catch(function () {});
+      } catch (err) { /* refused: stays as it was */ }
+    }, true);
+    document.documentElement.appendChild(c);
+    setTimeout(function () { if (c === catcher) dropCatcher(); }, 1500);
+    return 'tap:0.50000,0.50000';
+  }
+
   function setEnabled(value) {
     enabled = !!value;
     if (!enabled) {
@@ -536,5 +635,8 @@
   document.addEventListener('webkitfullscreenchange', function () { dirty = true; placeRing(); });
   setInterval(function () { if (enabled && current && !following) placeRing(); }, 400);
 
-  window.__tvnav = { setEnabled: setEnabled, move: move, activate: activate, media: media, hover: hover };
+  window.__tvnav = {
+    setEnabled: setEnabled, move: move, activate: activate, media: media, hover: hover,
+    corner: corner, fullscreenPlayer: fullscreenPlayer
+  };
 })();

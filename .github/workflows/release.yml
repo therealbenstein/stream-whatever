@@ -1,0 +1,150 @@
+name: Release APK
+
+# Builds a signed release APK on a GitHub-hosted runner.
+#
+#   push a tag `v1.2.0`   -> builds version 1.2.0 and attaches the APK to a GitHub Release for the tag
+#   Run workflow (manual) -> builds from the chosen branch; the APK is a workflow artifact only.
+#                            The inputs stamp out a per-site app (URL, name, application id).
+#
+# Signing needs four repository secrets (Settings > Secrets and variables > Actions):
+#   RELEASE_KEYSTORE_BASE64    the keystore file, base64-encoded
+#   RELEASE_KEYSTORE_PASSWORD  keystore password
+#   RELEASE_KEY_ALIAS          key alias inside the keystore
+#   RELEASE_KEY_PASSWORD       key password (optional: defaults to the keystore password)
+#
+# Optional repository variables give tag builds a baked-in site: START_URL, APP_NAME, APP_ID.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name (default: 0.0.<run number>)"
+        required: false
+        type: string
+      start_url:
+        description: "Site URL to bake in (blank: welcome page, set it in Settings)"
+        required: false
+        type: string
+      app_name:
+        description: "App name on the launcher (default: stream-whatever)"
+        required: false
+        type: string
+      app_id:
+        description: "Application id, e.g. dev.streamwhatever.example (default: dev.streamwhatever.app)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # create the GitHub Release on tag builds
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      # Values that came from a person (inputs, variables) reach the shell as environment
+      # variables, never spliced into the script text.
+      - name: Work out version and file name
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          APP_NAME: ${{ inputs.app_name || vars.APP_NAME }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${INPUT_VERSION:-0.0.$GITHUB_RUN_NUMBER}"
+          fi
+          slug="$(printf '%s' "${APP_NAME:-stream-whatever}" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//')"
+          file_version="$(printf '%s' "$version" | tr -cs 'A-Za-z0-9._-' '-')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "apk=${slug:-stream-whatever}-${file_version}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          missing=""
+          [ -n "$KEYSTORE_BASE64" ] || missing="$missing RELEASE_KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASSWORD" ] || missing="$missing RELEASE_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || missing="$missing RELEASE_KEY_ALIAS"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. An unsigned APK cannot be installed, so the build stops here."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          START_URL: ${{ inputs.start_url || vars.START_URL }}
+          APP_NAME: ${{ inputs.app_name || vars.APP_NAME }}
+          APP_ID: ${{ inputs.app_id || vars.APP_ID }}
+        run: |
+          # versionCode must grow with every build or the TV refuses the update; the run number does.
+          args=(assembleRelease "-PversionName=$VERSION" "-PversionCode=$GITHUB_RUN_NUMBER")
+          if [ -n "$START_URL" ]; then args+=("-PstartUrl=$START_URL"); fi
+          if [ -n "$APP_NAME" ]; then args+=("-PappName=$APP_NAME"); fi
+          if [ -n "$APP_ID" ]; then args+=("-PappId=$APP_ID"); fi
+          ./gradlew --no-daemon "${args[@]}"
+
+      - name: Check the APK is signed
+        env:
+          APK: ${{ steps.meta.outputs.apk }}
+        run: |
+          built="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$built" ]; then
+            echo "::error::$built was not produced (an unsigned build is named app-release-unsigned.apk)."
+            ls -la app/build/outputs/apk/release || true
+            exit 1
+          fi
+          apksigner="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
+          "$apksigner" verify --print-certs "$built"
+          mkdir -p dist
+          cp "$built" "dist/$APK"
+          (cd dist && sha256sum "$APK" | tee "$APK.sha256")
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.apk }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK: ${{ steps.meta.outputs.apk }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "dist/$APK" "dist/$APK.sha256" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "dist/$APK" "dist/$APK.sha256" \
+              --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi

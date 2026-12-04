@@ -38,15 +38,73 @@ class FocusController(
 
     fun select() {
         call("activate()") { result ->
-            if (!result.startsWith("tap:")) return@call
-            val parts = result.substring(4).split(',')
-            val fx = parts.getOrNull(0)?.toFloatOrNull() ?: return@call
-            val fy = parts.getOrNull(1)?.toFloatOrNull() ?: return@call
-            synth.tap(
-                (fx * synth.width).coerceIn(0f, synth.width - 1f),
-                (fy * synth.height).coerceIn(0f, synth.height - 1f),
-            )
+            val (x, y) = tapPoint(result) ?: return@call
+            synth.tap(x, y)
         }
+    }
+
+    /**
+     * Fullscreen the player (the focused iframe/video, else the biggest one on the page) from the
+     * outer document. The page arms a one-shot catcher and the tap fires it as a real user gesture.
+     * Nothing inside the player is touched, so it works whatever the player's controls look like.
+     */
+    fun fullscreenPlayer(onNoPlayer: () -> Unit) {
+        call("fullscreenPlayer()") { result ->
+            val point = tapPoint(result)
+            if (point == null) onNoPlayer() else synth.tap(point.first, point.second)
+        }
+    }
+
+    /**
+     * Tap where a web player's fullscreen button nearly always is: just inside the bottom-right
+     * corner of the player (the focused iframe/video, else the biggest one on screen). This reaches
+     * players inside cross-origin iframes without switching to pointer mode.
+     *
+     * Player controls are usually hidden until the player sees input, and then the first tap only
+     * reveals them. So: nudge the mouse there, tap, and if that did not change the fullscreen state,
+     * tap once more now that the controls are up.
+     *
+     * @param isFullscreen current fullscreen state, used to tell whether the first tap did the job
+     * @param onTarget called with the view coordinates about to be tapped
+     * @param onNoPlayer called when there is no iframe or video on screen to aim at
+     */
+    fun tapPlayerCorner(
+        isFullscreen: () -> Boolean,
+        onTarget: (x: Float, y: Float) -> Unit,
+        onNoPlayer: () -> Unit,
+        scrolled: Boolean = false,
+    ) {
+        call("corner()") { result ->
+            if (result == "wait" && !scrolled) {
+                // The corner was off screen and the page is scrolling the player into view.
+                webView.postDelayed({ tapPlayerCorner(isFullscreen, onTarget, onNoPlayer, scrolled = true) }, SCROLL_SETTLE_MS)
+                return@call
+            }
+            val point = tapPoint(result)
+            if (point == null) {
+                onNoPlayer()
+                return@call
+            }
+            val (x, y) = point
+            val before = isFullscreen()
+            onTarget(x, y)
+            synth.hover(x, y)   // native mouse move; reaches into iframes where the WebView delivers hover
+            hover(x, y)         // in-page fallback for same-document players where it does not (Fire OS)
+            webView.postDelayed({ synth.tap(x, y) }, CORNER_WAKE_MS)
+            webView.postDelayed({ if (isFullscreen() == before) synth.tap(x, y) }, CORNER_WAKE_MS + CORNER_RETRY_MS)
+        }
+    }
+
+    /** Parses the page's `tap:<xFraction>,<yFraction>` into view coordinates. */
+    private fun tapPoint(result: String): Pair<Float, Float>? {
+        if (!result.startsWith("tap:")) return null
+        val parts = result.substring(4).split(',')
+        val fx = parts.getOrNull(0)?.toFloatOrNull() ?: return null
+        val fy = parts.getOrNull(1)?.toFloatOrNull() ?: return null
+        return Pair(
+            (fx * synth.width).coerceIn(0f, synth.width - 1f),
+            (fy * synth.height).coerceIn(0f, synth.height - 1f),
+        )
     }
 
     /** @param action "toggle", "ff" or "rw". [onNoVideo] runs when the page has no reachable video. */
@@ -103,5 +161,8 @@ class FocusController(
 
     private companion object {
         const val WHEEL_TICKS = 3f
+        const val SCROLL_SETTLE_MS = 450L
+        const val CORNER_WAKE_MS = 150L
+        const val CORNER_RETRY_MS = 900L
     }
 }

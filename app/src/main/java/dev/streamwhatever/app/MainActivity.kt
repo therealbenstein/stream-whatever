@@ -37,7 +37,8 @@ import java.util.Locale
  * A full-screen WebView for one site, driven by a TV remote.
  *
  * Remote mapping:
- *   D-pad / Select   focus mode: move between page nodes and activate them
+ *   D-pad / Select   focus mode: move between page nodes and activate them;
+ *                    hold Select toggles fullscreen for the player on the page
  *                    pointer mode: move a cursor and click
  *   Menu             short press toggles focus <-> pointer, long press opens the menu
  *   Back             leave fullscreen video, else browser back, else exit (press twice);
@@ -62,6 +63,8 @@ class MainActivity : Activity() {
     private var menuLongFired = false
     private var backDownAt = 0L
     private var backLongFired = false
+    private var selectDownAt = 0L
+    private var selectLongFired = false
     private var lastBackAt = 0L
     private var lastMoveAt = 0L
     private var toast: Toast? = null
@@ -173,6 +176,7 @@ class MainActivity : Activity() {
                     return
                 }
                 pointer.releaseKeys()
+                hideFlash.run()
                 customView = view
                 customViewCallback = callback
                 fullscreenHolder.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -282,6 +286,7 @@ class MainActivity : Activity() {
     private fun exitFullscreen() {
         val view = customView ?: return
         pointer.releaseKeys()
+        hideFlash.run()
         fullscreenHolder.removeView(view)
         fullscreenHolder.visibility = View.GONE
         customView = null
@@ -415,12 +420,62 @@ class MainActivity : Activity() {
             return true
         }
         // Only the remote's Select. Enter is left alone so the on-screen keyboard can submit forms.
-        if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-            if (down && event.repeatCount == 0) focusNav.select()
-            return true
-        }
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) return onSelectKey(event)
         return false
     }
+
+    /**
+     * Focus mode: a short press clicks the focused node (on release, so a hold can be told apart).
+     * Holding toggles fullscreen for the player on the page, the one control of an embedded
+     * (iframe) player that everyone needs and the focus ring cannot reach.
+     */
+    private fun onSelectKey(event: KeyEvent): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                selectDownAt = now
+                selectLongFired = false
+            } else if (!selectLongFired && selectDownAt != 0L && now - selectDownAt >= LONG_PRESS_MS) {
+                selectLongFired = true
+                onSelectHeld()
+            }
+        } else if (selectDownAt != 0L) {
+            val heldFor = now - selectDownAt
+            selectDownAt = 0L
+            if (selectLongFired || event.isCanceled) return true
+            if (heldFor >= LONG_PRESS_MS) onSelectHeld() else focusNav.select()
+        }
+        return true
+    }
+
+    /**
+     * Hold Select. By default this toggles fullscreen for the player's frame from the outer page,
+     * which works for any player. With the corner-tap setting it presses the spot where the
+     * player's own fullscreen button usually is instead.
+     */
+    private fun onSelectHeld() {
+        val noPlayer = { say("No player on this page") }
+        when {
+            prefs.cornerTap -> focusNav.tapPlayerCorner(
+                isFullscreen = { customView != null },
+                onTarget = { x, y -> flashCursor(x, y) },
+                onNoPlayer = noPlayer,
+            )
+            customView != null -> exitFullscreen()
+            else -> focusNav.fullscreenPlayer(noPlayer)
+        }
+    }
+
+    /** Briefly show the cursor where a synthesised tap is landing, so a miss is visible. */
+    private fun flashCursor(x: Float, y: Float) {
+        if (pointerMode) return
+        cursorView.moveTo(x, y)
+        cursorView.setShown(true)
+        cursorView.removeCallbacks(hideFlash)
+        cursorView.postDelayed(hideFlash, FLASH_MS)
+    }
+
+    private val hideFlash = Runnable { if (!pointerMode) cursorView.setShown(false) }
 
     private fun onMenuKey(event: KeyEvent): Boolean {
         // Wall-clock, not event.eventTime: some remotes and injectors stamp key-up with the key-down time.
@@ -498,6 +553,7 @@ class MainActivity : Activity() {
             "Switch to $otherMode mode",
             "Site URL: " + url.ifBlank { "(not set)" },
             "D-pad without pointer: " + if (prefs.siteKeys) "site's own key handling" else "focus ring",
+            "Hold Select: " + if (prefs.cornerTap) "tap the player's fullscreen button" else "fullscreen the player",
             "User agent: " + if (prefs.desktopUserAgent) "desktop" else "device default",
             "Page width: " + if (prefs.pageWidth == 0) "auto" else "${prefs.pageWidth}px",
             "Reload page",
@@ -516,20 +572,24 @@ class MainActivity : Activity() {
                         openSettings()
                     }
                     3 -> {
+                        prefs.cornerTap = !prefs.cornerTap
+                        openSettings()
+                    }
+                    4 -> {
                         prefs.desktopUserAgent = !prefs.desktopUserAgent
                         applyUserAgent()
                         webView.reload()
                         openSettings()
                     }
-                    4 -> {
+                    5 -> {
                         val next = PAGE_WIDTHS[(PAGE_WIDTHS.indexOf(prefs.pageWidth) + 1) % PAGE_WIDTHS.size]
                         prefs.pageWidth = next
                         webView.reload()
                         openSettings()
                     }
-                    5 -> webView.reload()
-                    6 -> loadStartPage()
-                    7 -> clearSiteData()
+                    6 -> webView.reload()
+                    7 -> loadStartPage()
+                    8 -> clearSiteData()
                 }
             }
             .setNegativeButton("Close", null)
@@ -631,6 +691,7 @@ class MainActivity : Activity() {
         const val SETTINGS_URL = "streamwhatever://settings"
         const val LONG_PRESS_MS = 600L
         const val REPEAT_MS = 110L
+        const val FLASH_MS = 1500L
         val PAGE_WIDTHS = listOf(0, 1280, 1920)
     }
 }

@@ -27,7 +27,16 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_PAGE_WIDTH, 0)
         set(value) = sp.edit().putInt(KEY_PAGE_WIDTH, value).apply()
 
+    /**
+     * What holding Select does in focus mode. false: fullscreen the player's frame from the outer
+     * page. true: tap the spot where the player's own fullscreen button usually is.
+     */
+    var cornerTap: Boolean
+        get() = sp.getBoolean(KEY_CORNER_TAP, false)
+        set(value) = sp.edit().putBoolean(KEY_CORNER_TAP, value).apply()
+
     private companion object {
+        const val KEY_CORNER_TAP = "corner_tap"
         const val KEY_URL = "start_url"
         const val KEY_SITE_KEYS = "site_keys"
         const val KEY_DESKTOP_UA = "desktop_ua"
