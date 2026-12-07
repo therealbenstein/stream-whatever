@@ -7,7 +7,7 @@ Two ways to drive a page, switched with the Menu button (or hold Back on remotes
 - **Focus mode** (default). The D-pad moves a highlight ring between the page's links, buttons, inputs and other click targets, the way Tab walks them in a desktop browser, but directionally. Left/Right fall back to document (tab) order when nothing lies in that direction, so every node is reachable. Select clicks the highlighted node.
 - **Pointer mode**. The D-pad moves a mouse cursor. Hold a direction to accelerate, push against a screen edge to scroll, Select to click, hold Select and move to drag (seek bars).
 
-If you enjoy it, consider a tip! buymeacoffee.com/therealmrben
+If you enjoy it, consider a tip! [buymeacoffee.com/therealmrben](https://www.buymeacoffee.com/therealmrben)
 
 ## Remote
 
