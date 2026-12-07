@@ -35,7 +35,13 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_CORNER_TAP, false)
         set(value) = sp.edit().putBoolean(KEY_CORNER_TAP, value).apply()
 
+    /** true: drop requests to ad and tracker hosts on the bundled list. Off unless the user turns it on. */
+    var adBlock: Boolean
+        get() = sp.getBoolean(KEY_AD_BLOCK, false)
+        set(value) = sp.edit().putBoolean(KEY_AD_BLOCK, value).apply()
+
     private companion object {
+        const val KEY_AD_BLOCK = "ad_block"
         const val KEY_CORNER_TAP = "corner_tap"
         const val KEY_URL = "start_url"
         const val KEY_SITE_KEYS = "site_keys"

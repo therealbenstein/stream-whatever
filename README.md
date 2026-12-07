@@ -66,6 +66,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 - **Hold Select**: `fullscreen the player` (default) or `tap the player's fullscreen button`. See "Embedded players" below.
 - **User agent**: `desktop` (default) or the device's own mobile UA.
 - **Page width**: `auto`, `1280px` or `1920px`. Forces a desktop layout width and scales it to fit.
+- **Ad blocker**: `off` (default) or `on`. See "Ad blocker" below.
 - **Reload**, **Go to start page**, **Clear cookies and site data**.
 
 ## Behaviour worth knowing
@@ -77,6 +78,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 - **Embedded players: hold Select for fullscreen.** Holding Select for about a second in focus mode targets the player: the focused iframe or video, else the biggest one on the page (it is scrolled into view if needed). There are two ways it can act, chosen in Settings:
   - `fullscreen the player` (default) makes the outer page fullscreen the iframe or video element itself. Nothing inside the player is clicked, so it works with any player, and a player that fills its frame fills the screen. Hold again, or press Back, to leave. If the embed has other things around the video (chat, a header), those come along.
   - `tap the player's fullscreen button` presses 24 px in from the right and 22 px up from the bottom of the player, where the last button of the control bar sits in most web players (video.js, JW Player, Plyr, YouTube). It nudges the mouse there first to wake hidden controls, and taps a second time if the first tap did not change fullscreen state. The cursor flashes where it pressed. It is a blind tap: Chrome's built-in `<video controls>` puts fullscreen second from the right and above the timeline, so on those players this lands on the end of the seek bar and jumps to the end of the video. Use the default there.
+- **Ad blocker (off by default).** Turn it on in Settings. It works on hostnames, like a DNS blocker: any request the page makes to a host on the bundled list (or a subdomain of one) gets an empty response, and a link, script or redirect that tries to send the page to a listed host on another site is cancelled with an "Ad page blocked" toast. The site you open yourself is never blocked, nor is anything it loads from its own domain. Limits: ads served from the site's own domain get through, nothing is hidden on the page (empty ad boxes stay), and a site that detects blockers may refuse to play, in which case turn it off. The list is [oisd small](https://oisd.nl) (about 65,000 domains) in `app/src/main/assets/adblock-hosts.txt`. It is a snapshot from when it was last committed; refresh it with `scripts/update-blocklist.sh`, then rebuild. It is only read into memory while the blocker is on.
 - **Click targets without semantics** (a `div` with a JS listener) are picked up when they set `cursor: pointer`.
 - **Hover.** Pointer mode sends real mouse-hover events. Fire OS's WebView drops them, so the page script synthesises `mousemove`/`mouseover` instead (enough for "show controls on mouse move"; CSS `:hover` does not trigger there).
 - **DRM.** Widevine/EME permission requests are granted; whether a given site plays depends on the site and the device's WebView.
@@ -90,7 +92,9 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 | `.../PointerController.kt`, `CursorView.kt` | Pointer mode: cursor motion, edge scroll, drag |
 | `.../FocusController.kt` + `assets/tvnav.js` | Focus mode: node search runs in the page, activation is a native tap |
 | `.../InputSynth.kt` | Synthesised touch, hover and wheel events |
-| `.../SiteMatcher.kt` | Same-site check for the pop-up filter |
+| `.../SiteMatcher.kt` | Same-site check for the pop-up filter and the ad blocker |
+| `.../AdBlocker.kt` + `assets/adblock-hosts.txt` | Ad blocker: host list and matcher |
+| `scripts/update-blocklist.sh` | Refreshes `adblock-hosts.txt` from oisd small |
 | `assets/welcome.html` | First-run page; also a test fixture for both modes |
 
 ## Debugging
@@ -117,4 +121,4 @@ This program is free software: you can redistribute it and/or modify it under th
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
-The full text is in [LICENSE](LICENSE). The Gradle wrapper files (`gradlew`, `gradlew.bat`, `gradle/wrapper/`) are from the Gradle project and stay under the Apache License 2.0.
+The full text is in [LICENSE](LICENSE). The Gradle wrapper files (`gradlew`, `gradlew.bat`, `gradle/wrapper/`) are from the Gradle project and stay under the Apache License 2.0. The bundled host list (`app/src/main/assets/adblock-hosts.txt`) is [oisd small](https://oisd.nl) by Stephan van Ruth, under the GPL-3.0.

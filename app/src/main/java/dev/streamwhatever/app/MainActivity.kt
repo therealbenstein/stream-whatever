@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
@@ -24,6 +25,7 @@ import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -31,6 +33,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
+import java.io.ByteArrayInputStream
 import java.util.Locale
 
 /**
@@ -54,6 +57,7 @@ class MainActivity : Activity() {
     private lateinit var synth: InputSynth
     private lateinit var pointer: PointerController
     private lateinit var focusNav: FocusController
+    private lateinit var adBlocker: AdBlocker
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -69,10 +73,16 @@ class MainActivity : Activity() {
     private var lastMoveAt = 0L
     private var toast: Toast? = null
 
+    /** Site of the top-level page, written on the WebView's network thread as each page load starts. */
+    @Volatile
+    private var pageSite: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = Prefs(this)
+        adBlocker = AdBlocker { assets.open(BLOCKLIST_ASSET) }
+        adBlocker.enabled = prefs.adBlock
 
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -149,10 +159,25 @@ class MainActivity : Activity() {
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                shouldBlock(request.url.toString())
+                shouldBlock(request.url.toString()) || (request.isForMainFrame && isAdNavigation(request.url))
 
             @Deprecated("Needed below API 24")
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = shouldBlock(url)
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                shouldBlock(url) || isAdNavigation(Uri.parse(url))
+
+            // Runs on the WebView's network thread for every request the page makes.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url
+                if (request.isForMainFrame) {
+                    // The page the user is going to is never blocked; remember its site for the check below.
+                    pageSite = SiteMatcher.site(url.toString())
+                    return null
+                }
+                if (!adBlocker.blocks(url, wait = true)) return null
+                if (SiteMatcher.site(url.toString()) == pageSite) return null   // first-party, e.g. the site is itself listed
+                if (BuildConfig.DEBUG) Log.i("streamwhatever", "adblock: blocked ${url.host}")
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = applyPageWidth()
 
@@ -252,6 +277,18 @@ class MainActivity : Activity() {
         }
         return !(isWebUrl(url) || url.startsWith("about:") || url.startsWith("blob:") ||
             url.startsWith("data:") || url.startsWith("file:///android_asset/"))
+    }
+
+    /**
+     * true = the page is being sent (link, script or redirect) to a listed ad host on another site:
+     * stay where we are. Pages the user opens themselves (start page, launch intent) do not come here.
+     */
+    private fun isAdNavigation(url: Uri): Boolean {
+        if (!adBlocker.blocks(url, wait = false)) return false
+        if (SiteMatcher.sameSite(url.toString(), webView.url)) return false
+        if (BuildConfig.DEBUG) Log.i("streamwhatever", "adblock: blocked navigation to ${url.host}")
+        say("Ad page blocked")
+        return true
     }
 
     private fun loadStartPage() {
@@ -556,6 +593,7 @@ class MainActivity : Activity() {
             "Hold Select: " + if (prefs.cornerTap) "tap the player's fullscreen button" else "fullscreen the player",
             "User agent: " + if (prefs.desktopUserAgent) "desktop" else "device default",
             "Page width: " + if (prefs.pageWidth == 0) "auto" else "${prefs.pageWidth}px",
+            "Ad blocker: " + if (prefs.adBlock) "on" else "off",
             "Reload page",
             "Go to start page",
             "Clear cookies and site data",
@@ -587,9 +625,16 @@ class MainActivity : Activity() {
                         webView.reload()
                         openSettings()
                     }
-                    6 -> webView.reload()
-                    7 -> loadStartPage()
-                    8 -> clearSiteData()
+                    6 -> {
+                        prefs.adBlock = !prefs.adBlock
+                        adBlocker.enabled = prefs.adBlock
+                        webView.clearCache(false)   // so resources fetched before the switch are requested again
+                        webView.reload()
+                        openSettings()
+                    }
+                    7 -> webView.reload()
+                    8 -> loadStartPage()
+                    9 -> clearSiteData()
                 }
             }
             .setNegativeButton("Close", null)
@@ -689,6 +734,7 @@ class MainActivity : Activity() {
     private companion object {
         const val WELCOME_URL = "file:///android_asset/welcome.html"
         const val SETTINGS_URL = "streamwhatever://settings"
+        const val BLOCKLIST_ASSET = "adblock-hosts.txt"
         const val LONG_PRESS_MS = 600L
         const val REPEAT_MS = 110L
         const val FLASH_MS = 1500L
