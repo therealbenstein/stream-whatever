@@ -67,11 +67,17 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 - **User agent**: `desktop` (default) or the device's own mobile UA.
 - **Page width**: `auto`, `1280px` or `1920px`. Forces a desktop layout width and scales it to fit.
 - **Ad blocker**: `off` (default) or `on`. See "Ad blocker" below.
+- **Pop-ups**: `blocked` (default) or `allowed`. See "Pop-ups and new tabs" below.
+- **New-tab links to other sites**: `blocked` (default) or `allowed`.
 - **Reload**, **Go to start page**, **Clear cookies and site data**.
 
 ## Behaviour worth knowing
 
-- **Pop-ups and new tabs.** There is one window. A new-window request (`window.open`, `target=_blank`) is ignored unless it came from a click *and* stays on the current site, in which case it opens in place. "Same site" is the registrable domain, so `www.example.com` and `player.example.com` match. Same-window navigation to other sites is not blocked.
+- **Pop-ups and new tabs.** There is one window, so a new-window request (`window.open`, `target=_blank`) either opens in place or is ignored. By default it is ignored unless it came from a click *and* stays on the current site. Those are two separate filters, each with a setting:
+  - **Pop-ups** `blocked` ignores new windows you did not click for (a script calling `window.open` on its own). `allowed` lets them through.
+  - **New-tab links to other sites** `blocked` ignores new windows that lead to another site, clicked or not. `allowed` opens them in place; Back returns to where you were. Many ad pop-ups fire on a click, so this is the setting that lets those in.
+
+  A new window opens only if it passes every filter that is on. With the ad blocker on, one that leads to a listed ad host is still ignored. "Same site" is the registrable domain, so `www.example.com` and `player.example.com` match. Same-window navigation to other sites is never blocked by these.
 - **Non-web links** (`intent://`, `market://`, ...) are ignored.
 - **Clicks are native taps**, not JS `click()`, so they count as user gestures and work inside cross-origin iframes.
 - **Focus mode cannot see inside cross-origin iframes.** An embedded player is one focusable box: Select taps its centre (usually play/pause). Use pointer mode for other controls inside it. When an iframe is fullscreen, D-pad keys are passed to it.

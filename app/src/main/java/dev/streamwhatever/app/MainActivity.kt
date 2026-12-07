@@ -144,13 +144,14 @@ class MainActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
-            setSupportMultipleWindows(true)   // so pop-ups reach onCreateWindow, where they are filtered
+            setSupportMultipleWindows(true)   // so new-window requests reach onCreateWindow, where they are filtered
             setSupportZoom(false)
             allowFileAccess = false
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
         applyUserAgent()
+        applyPopupSetting()
 
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -217,18 +218,26 @@ class MainActivity : Activity() {
             }
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                // There is only one window. A new-window request (pop-up, target=_blank, window.open)
-                // is ignored unless the user clicked it and it stays on the current site, in which case
-                // it opens in place. The target URL is only known once the new window starts loading,
-                // so a throwaway WebView receives it; its request is cancelled before anything is fetched.
-                if (!isUserGesture) return false
+                // There is only one window, so a new-window request (pop-up, target=_blank, window.open)
+                // either opens in place or is ignored. Two filters decide, each with a setting, both on
+                // by default: pop-ups (requests the user did not click for) and requests that lead to
+                // another site. The target URL is only known once the new window starts loading, so a
+                // throwaway WebView receives it; its request is cancelled before anything is fetched.
+                if (!isUserGesture && prefs.blockPopups) {
+                    if (BuildConfig.DEBUG) Log.i("streamwhatever", "window: ignored pop-up")
+                    return false
+                }
                 val opener = view.url
                 val probe = WebView(this@MainActivity)
                 var handled = false
                 fun take(url: String?) {
                     if (handled) return
                     handled = true
-                    if (url != null && isWebUrl(url) && SiteMatcher.sameSite(url, opener)) webView.loadUrl(url)
+                    val open = url != null && isWebUrl(url) &&
+                        (SiteMatcher.sameSite(url, opener) || !prefs.blockOffSiteWindows) &&
+                        !isAdNavigation(Uri.parse(url))
+                    if (BuildConfig.DEBUG) Log.i("streamwhatever", "window: ${if (open) "opened" else "ignored"} $url")
+                    if (open) webView.loadUrl(url!!)
                     probe.post { probe.destroy() }
                 }
                 probe.webViewClient = object : WebViewClient() {
@@ -303,6 +312,11 @@ class MainActivity : Activity() {
         } else {
             defaultUserAgent
         }
+    }
+
+    /** WebView drops scripted `window.open` calls itself unless this is set, before onCreateWindow sees them. */
+    private fun applyPopupSetting() {
+        webView.settings.javaScriptCanOpenWindowsAutomatically = !prefs.blockPopups
     }
 
     /** Force a layout width so sites pick their desktop breakpoints; the WebView scales it to fit. */
@@ -594,6 +608,8 @@ class MainActivity : Activity() {
             "User agent: " + if (prefs.desktopUserAgent) "desktop" else "device default",
             "Page width: " + if (prefs.pageWidth == 0) "auto" else "${prefs.pageWidth}px",
             "Ad blocker: " + if (prefs.adBlock) "on" else "off",
+            "Pop-ups: " + if (prefs.blockPopups) "blocked" else "allowed",
+            "New-tab links to other sites: " + if (prefs.blockOffSiteWindows) "blocked" else "allowed",
             "Reload page",
             "Go to start page",
             "Clear cookies and site data",
@@ -632,9 +648,18 @@ class MainActivity : Activity() {
                         webView.reload()
                         openSettings()
                     }
-                    7 -> webView.reload()
-                    8 -> loadStartPage()
-                    9 -> clearSiteData()
+                    7 -> {
+                        prefs.blockPopups = !prefs.blockPopups
+                        applyPopupSetting()
+                        openSettings()
+                    }
+                    8 -> {
+                        prefs.blockOffSiteWindows = !prefs.blockOffSiteWindows
+                        openSettings()
+                    }
+                    9 -> webView.reload()
+                    10 -> loadStartPage()
+                    11 -> clearSiteData()
                 }
             }
             .setNegativeButton("Close", null)

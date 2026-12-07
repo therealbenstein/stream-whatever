@@ -40,8 +40,26 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_AD_BLOCK, false)
         set(value) = sp.edit().putBoolean(KEY_AD_BLOCK, value).apply()
 
+    /**
+     * true: a new-window request the user did not click for (a scripted `window.open`) is ignored.
+     * false: it is let through, subject to [blockOffSiteWindows]. On unless the user turns it off.
+     */
+    var blockPopups: Boolean
+        get() = sp.getBoolean(KEY_BLOCK_POPUPS, true)
+        set(value) = sp.edit().putBoolean(KEY_BLOCK_POPUPS, value).apply()
+
+    /**
+     * true: a new-window request (target=_blank link, `window.open`) that leads to another site is
+     * ignored. false: it opens in place like a same-site one. On unless the user turns it off.
+     */
+    var blockOffSiteWindows: Boolean
+        get() = sp.getBoolean(KEY_BLOCK_OFF_SITE, true)
+        set(value) = sp.edit().putBoolean(KEY_BLOCK_OFF_SITE, value).apply()
+
     private companion object {
         const val KEY_AD_BLOCK = "ad_block"
+        const val KEY_BLOCK_POPUPS = "block_popups"
+        const val KEY_BLOCK_OFF_SITE = "block_off_site_windows"
         const val KEY_CORNER_TAP = "corner_tap"
         const val KEY_URL = "start_url"
         const val KEY_SITE_KEYS = "site_keys"
