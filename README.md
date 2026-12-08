@@ -50,7 +50,7 @@ With no URL baked in, first launch shows a welcome page and you set the site in 
 ./gradlew assembleDebug -PstartUrl=https://example.com -PappName="Example" -PappId=dev.streamwhatever.example
 ```
 
-Different `appId`s install side by side. Replace `app/src/main/res/drawable/banner.xml` (320x180) for a custom launcher tile.
+Different `appId`s install side by side. The artwork says "stream whatever"; for your own, replace these in `app/src/main/res/drawable/`: `banner.xml` (320x180 launcher tile on TVs), `ic_launcher.xml` (icon) and `logo.xml` (launch screen). A PNG of the same name works too.
 
 ### Open a URL without saving it
 
@@ -73,6 +73,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 
 ## Behaviour worth knowing
 
+- **Launch screen.** The logo shows while the app starts and stays up until the first page has something to draw (15 seconds at most), instead of a black screen.
 - **Pop-ups and new tabs.** There is one window, so a new-window request (`window.open`, `target=_blank`) either opens in place or is ignored. By default it is ignored unless it came from a click *and* stays on the current site. Those are two separate filters, each with a setting:
   - **Pop-ups** `blocked` ignores new windows you did not click for (a script calling `window.open` on its own). `allowed` lets them through.
   - **New-tab links to other sites** `blocked` ignores new windows that lead to another site, clicked or not. `allowed` opens them in place; Back returns to where you were. Many ad pop-ups fire on a click, so this is the setting that lets those in.
@@ -102,6 +103,8 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 | `.../AdBlocker.kt` + `assets/adblock-hosts.txt` | Ad blocker: host list and matcher |
 | `scripts/update-blocklist.sh` | Refreshes `adblock-hosts.txt` from oisd small |
 | `assets/welcome.html` | First-run page; also a test fixture for both modes |
+| `res/drawable/ic_launcher.xml`, `banner.xml` | Launcher icon and TV banner |
+| `res/drawable/logo.xml`, `launch_screen.xml` | Logo and the launch screen built from it (`drawable-v23` centres it on any screen) |
 
 ## Debugging
 
@@ -118,6 +121,8 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity --es hold DPAD_DOWN:1
 ```
 
 Add `--ei device <id>` to attribute the key to a real input device (ids are in `adb shell dumpsys input`), for example to simulate a remote whose centre button sends Enter.
+
+Fire OS plays fullscreen video on a surface that its WebView misplaces when the page was scrolled; the app moves it back into place. Other WebViews have no such surface, so debug builds can fake one to exercise that: add `--ei overlay <px>` to a launch and the next fullscreen gets a stand-in surface offset by that many pixels. `adb logcat -s streamwhatever` shows where it was and what was done.
 
 ## License
 

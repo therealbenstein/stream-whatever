@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Shown as the window background while the app starts, and over the WebView until the first page
+  has drawn. Android 5 cannot centre a layer at its own size, so the logo is inset for a 960x540dp
+  TV screen here; drawable-v23 centres it properly on any screen.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/black" />
+    <item>
+        <inset
+            android:drawable="@drawable/logo"
+            android:insetBottom="206dp"
+            android:insetLeft="268dp"
+            android:insetRight="268dp"
+            android:insetTop="206dp" />
+    </item>
+</layer-list>

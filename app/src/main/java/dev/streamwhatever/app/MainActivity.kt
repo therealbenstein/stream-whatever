@@ -15,8 +15,10 @@ import android.view.InputDevice
 import android.util.Log
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.ConsoleMessage
@@ -30,6 +32,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.AbsoluteLayout
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -53,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var webView: WebView
     private lateinit var fullscreenHolder: FrameLayout
+    private var launchScreen: View? = null
     private lateinit var cursorView: CursorView
     private lateinit var synth: InputSynth
     private lateinit var pointer: PointerController
@@ -61,6 +65,11 @@ class MainActivity : Activity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var scrollBeforeFullscreen: Pair<Int, Int>? = null
+    private var overlayNudges = 0
+    private var overlayNote = ""
+    private var debugOverlay: View? = null
+    private var debugOverlayShift = 0
     private var defaultUserAgent = ""
     private var pointerMode = false
     private var menuDownAt = 0L
@@ -92,7 +101,11 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         cursorView = CursorView(this)
+        // The same drawable as the window background, so the logo stays put from launch to first page.
+        val logo = View(this).apply { setBackgroundResource(R.drawable.launch_screen) }
+        launchScreen = logo
         root.addView(webView, match, match)
+        root.addView(logo, match, match)
         root.addView(fullscreenHolder, match, match)
         root.addView(cursorView, match, match)
         setContentView(root)
@@ -108,6 +121,16 @@ class MainActivity : Activity() {
         setUpWebView()
         applyMode(announce = false)
         if (!loadFromIntent(intent)) loadStartPage()
+        webView.postDelayed({ hideLaunchScreen() }, LAUNCH_SCREEN_MAX_MS)   // never leave a slow site stuck behind it
+    }
+
+    /** The launch screen covers the WebView, which is plain black until the first page has something to show. */
+    private fun hideLaunchScreen() {
+        val view = launchScreen ?: return
+        launchScreen = null
+        view.animate().alpha(0f).setDuration(LAUNCH_SCREEN_FADE_MS).withEndAction {
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -120,7 +143,10 @@ class MainActivity : Activity() {
      * without changing the saved start page. Handy for testing and for launcher shortcuts.
      */
     private fun loadFromIntent(intent: Intent?): Boolean {
-        if (BuildConfig.DEBUG) debugHoldKey(intent)
+        if (BuildConfig.DEBUG) {
+            debugHoldKey(intent)
+            debugOverlayShift = intent?.getIntExtra("overlay", debugOverlayShift) ?: debugOverlayShift
+        }
         val url = intent?.dataString ?: return false
         if (!isWebUrl(url)) return false
         webView.loadUrl(url)
@@ -182,10 +208,14 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = applyPageWidth()
 
-            override fun onPageCommitVisible(view: WebView, url: String?) = applyPageWidth()
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                applyPageWidth()
+                hideLaunchScreen()
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 applyPageWidth()
+                hideLaunchScreen()   // Android 5 has no onPageCommitVisible
                 focusNav.onPageLoaded()
             }
 
@@ -207,6 +237,7 @@ class MainActivity : Activity() {
                 customViewCallback = callback
                 fullscreenHolder.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 fullscreenHolder.visibility = View.VISIBLE
+                watchVideoOverlay()
             }
 
             override fun onHideCustomView() = exitFullscreen()
@@ -334,6 +365,90 @@ class MainActivity : Activity() {
         )
     }
 
+    /**
+     * Amazon's WebView on Fire OS plays fullscreen video on a SurfaceView that it adds to the
+     * WebView, while the rest of the fullscreen page is drawn into the custom view on top. The
+     * WebView underneath is idle but still scrolled, as an Android view, to where the page was,
+     * and the SurfaceView moves with that scroll. Amazon offsets it to compensate, but by the
+     * scroll in dp instead of pixels, so on a 2x screen the picture ends up half the scroll
+     * distance too high: a black bar at the bottom and the top cut off.
+     *
+     * Rather than redo their arithmetic, look at where the surface actually is and scroll the idle
+     * WebView until it sits on the fullscreen area. The page is not attached to the WebView in the
+     * meantime, so this moves nothing but the view. WebViews without such a surface are left alone.
+     */
+    private fun watchVideoOverlay() {
+        scrollBeforeFullscreen = Pair(webView.scrollX, webView.scrollY)
+        overlayNudges = 0
+        overlayNote = ""
+        if (BuildConfig.DEBUG) addDebugOverlay()
+        webView.viewTreeObserver.addOnPreDrawListener(alignOnPreDraw)
+        webView.postDelayed(alignTick, ALIGN_MS)   // the surface can turn up without anything else redrawing
+    }
+
+    private val alignOnPreDraw = ViewTreeObserver.OnPreDrawListener {
+        alignVideoOverlay()
+        true
+    }
+
+    private val alignTick = object : Runnable {
+        override fun run() {
+            if (customView == null) return
+            alignVideoOverlay()
+            webView.postDelayed(this, ALIGN_MS)
+        }
+    }
+
+    private fun alignVideoOverlay() {
+        if (customView == null) return
+        val overlay = (0 until webView.childCount).map { webView.getChildAt(it) }
+            .firstOrNull { it is SurfaceView && it.visibility == View.VISIBLE } ?: return
+        val at = IntArray(2).also { overlay.getLocationInWindow(it) }
+        val want = IntArray(2).also { fullscreenHolder.getLocationInWindow(it) }
+        val dx = at[0] - want[0]
+        val dy = at[1] - want[1]
+        // Only a surface that covers the whole fullscreen area has an obvious right place.
+        val fills = overlay.width == fullscreenHolder.width && overlay.height == fullscreenHolder.height
+        val nudge = fills && (dx != 0 || dy != 0) && overlayNudges < MAX_OVERLAY_NUDGES
+        if (BuildConfig.DEBUG) {
+            val lp = overlay.layoutParams
+            val note = "fullscreen: video surface ${overlay.width}x${overlay.height} in window at ${at[0]},${at[1]}" +
+                " (layout ${overlay.left},${overlay.top} translation ${overlay.translationX},${overlay.translationY}" +
+                " params ${if (lp is AbsoluteLayout.LayoutParams) "${lp.x},${lp.y}" else lp?.javaClass?.simpleName})," +
+                " view scroll ${webView.scrollX},${webView.scrollY}" +
+                if (nudge) ", scrolling by $dx,$dy" else if (dx != 0 || dy != 0) ", left alone" else ", in place"
+            if (note != overlayNote) Log.i("streamwhatever", note)
+            overlayNote = note
+        }
+        if (!nudge) return
+        overlayNudges++   // capped: if scrolling does not move it, do not chase it forever
+        webView.scrollBy(dx, dy)
+    }
+
+    private fun unwatchVideoOverlay() {
+        webView.viewTreeObserver.removeOnPreDrawListener(alignOnPreDraw)
+        webView.removeCallbacks(alignTick)
+        debugOverlay?.let { webView.removeView(it) }
+        debugOverlay = null
+        val (x, y) = scrollBeforeFullscreen ?: return
+        scrollBeforeFullscreen = null
+        // Back where the WebView had it, as it expects when the page is attached to it again.
+        if (overlayNudges > 0) webView.scrollTo(x, y)
+        if (BuildConfig.DEBUG) Log.i("streamwhatever", "fullscreen: view scroll on exit ${webView.scrollX},${webView.scrollY}")
+    }
+
+    /**
+     * Debug builds only: `--ei overlay <px>` stands in for the Fire OS video surface on other
+     * WebViews, offset by that many pixels the way Amazon's is, so the correction can be exercised.
+     */
+    private fun addDebugOverlay() {
+        if (debugOverlayShift == 0) return
+        val view = SurfaceView(this).apply { translationY = debugOverlayShift.toFloat() }
+        @Suppress("DEPRECATION")
+        webView.addView(view, AbsoluteLayout.LayoutParams(webView.width, webView.height, 0, 0))
+        debugOverlay = view
+    }
+
     private fun exitFullscreen() {
         val view = customView ?: return
         pointer.releaseKeys()
@@ -341,6 +456,7 @@ class MainActivity : Activity() {
         fullscreenHolder.removeView(view)
         fullscreenHolder.visibility = View.GONE
         customView = null
+        unwatchVideoOverlay()
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
         webView.requestFocus()
@@ -763,6 +879,10 @@ class MainActivity : Activity() {
         const val LONG_PRESS_MS = 600L
         const val REPEAT_MS = 110L
         const val FLASH_MS = 1500L
+        const val ALIGN_MS = 500L
+        const val LAUNCH_SCREEN_FADE_MS = 200L
+        const val LAUNCH_SCREEN_MAX_MS = 15_000L
+        const val MAX_OVERLAY_NUDGES = 4
         val PAGE_WIDTHS = listOf(0, 1280, 1920)
     }
 }
