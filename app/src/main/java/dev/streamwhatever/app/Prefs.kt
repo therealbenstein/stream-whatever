@@ -56,6 +56,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_BLOCK_OFF_SITE, true)
         set(value) = sp.edit().putBoolean(KEY_BLOCK_OFF_SITE, value).apply()
 
+    /** true: look for a newer release when the app starts (at most once a day) and offer it. */
+    var updateCheck: Boolean
+        get() = sp.getBoolean(KEY_UPDATE_CHECK, true)
+        set(value) = sp.edit().putBoolean(KEY_UPDATE_CHECK, value).apply()
+
+    /** When the app last looked for a release on its own, in ms since the epoch. */
+    var lastUpdateCheck: Long
+        get() = sp.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_UPDATE_CHECK, value).apply()
+
+    /** A release the user chose not to be asked about again. Newer ones are still offered. */
+    var skippedVersion: String
+        get() = sp.getString(KEY_SKIPPED_VERSION, null) ?: ""
+        set(value) = sp.edit().putString(KEY_SKIPPED_VERSION, value).apply()
+
     private companion object {
         const val KEY_AD_BLOCK = "ad_block"
         const val KEY_BLOCK_POPUPS = "block_popups"
@@ -65,5 +80,8 @@ class Prefs(context: Context) {
         const val KEY_SITE_KEYS = "site_keys"
         const val KEY_DESKTOP_UA = "desktop_ua"
         const val KEY_PAGE_WIDTH = "page_width"
+        const val KEY_UPDATE_CHECK = "update_check"
+        const val KEY_LAST_UPDATE_CHECK = "last_update_check"
+        const val KEY_SKIPPED_VERSION = "skipped_version"
     }
 }

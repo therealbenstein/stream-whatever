@@ -69,6 +69,8 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 - **Ad blocker**: `off` (default) or `on`. See "Ad blocker" below.
 - **Pop-ups**: `blocked` (default) or `allowed`. See "Pop-ups and new tabs" below.
 - **New-tab links to other sites**: `blocked` (default) or `allowed`.
+- **Updates**: `check when the app starts` (default) or `only when asked`. See "Updates" below.
+- **Check for updates now**: also shows the installed version.
 - **Reload**, **Go to start page**, **Clear cookies and site data**.
 
 ## Behaviour worth knowing
@@ -79,6 +81,11 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
   - **New-tab links to other sites** `blocked` ignores new windows that lead to another site, clicked or not. `allowed` opens them in place; Back returns to where you were. Many ad pop-ups fire on a click, so this is the setting that lets those in.
 
   A new window opens only if it passes every filter that is on. With the ad blocker on, one that leads to a listed ad host is still ignored. "Same site" is the registrable domain, so `www.example.com` and `player.example.com` match. Same-window navigation to other sites is never blocked by these.
+- **Updates.** A release build looks at this repository's [latest GitHub release](https://github.com/therealbenstein/stream-whatever/releases/latest) when it starts, at most once a day, and asks before doing anything if that release has a higher version number: `Update`, `Later` (ask again next time) or `Skip this version` (stay quiet until a newer one). `Update` downloads the release's APK, checks it against the checksum GitHub publishes, and hands it to the system installer, which asks once more. The app closes while it is replaced; open it again afterwards. Settings and site data are kept.
+  - The first time, the TV asks you to allow this app to install apps: follow the installer's Settings button, or look under Settings > My Fire TV > Developer options > Install unknown apps (Fire TV) or Settings > Apps > Security & restrictions > Unknown sources (Android TV).
+  - An update can only replace an install signed with the same key, so this works for the APKs from the Releases page, not for a debug build you installed over ADB (debug builds do not check at all). To switch, uninstall and install the release once.
+  - Nothing is sent but the request itself. The check is one unauthenticated call to `api.github.com`.
+  - A per-site build with its own `appId` follows no releases unless you name a repository whose releases carry that app: `-PupdateRepo=owner/name`. `-PupdateRepo=` turns the updater off. The release workflow passes the repository it runs in, so a fork's releases update from the fork.
 - **Non-web links** (`intent://`, `market://`, ...) are ignored.
 - **Clicks are native taps**, not JS `click()`, so they count as user gestures and work inside cross-origin iframes.
 - **Focus mode cannot see inside cross-origin iframes.** An embedded player is one focusable box: Select taps its centre (usually play/pause). Use pointer mode for other controls inside it. When an iframe is fullscreen, D-pad keys are passed to it.
@@ -102,6 +109,8 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 | `.../SiteMatcher.kt` | Same-site check for the pop-up filter and the ad blocker |
 | `.../AdBlocker.kt` + `assets/adblock-hosts.txt` | Ad blocker: host list and matcher |
 | `scripts/update-blocklist.sh` | Refreshes `adblock-hosts.txt` from oisd small |
+| `.../Updater.kt` | Self-update: reads the latest GitHub release, downloads and checks its APK, hands it to the system installer |
+| `.github/workflows/release.yml` | Builds and signs the APK; a `v*` tag publishes it as a GitHub Release |
 | `assets/welcome.html` | First-run page; also a test fixture for both modes |
 | `res/drawable/ic_launcher.xml`, `banner.xml` | Launcher icon and TV banner |
 | `res/drawable/logo.xml`, `launch_screen.xml` | Logo and the launch screen built from it (`drawable-v23` centres it on any screen) |
@@ -123,6 +132,12 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity --es hold DPAD_DOWN:1
 Add `--ei device <id>` to attribute the key to a real input device (ids are in `adb shell dumpsys input`), for example to simulate a remote whose centre button sends Enter.
 
 Fire OS plays fullscreen video on a surface that its WebView misplaces when the page was scrolled; the app moves it back into place. Other WebViews have no such surface, so debug builds can fake one to exercise that: add `--ei overlay <px>` to a launch and the next fullscreen gets a stand-in surface offset by that many pixels. `adb logcat -s streamwhatever` shows where it was and what was done.
+
+Debug builds follow no releases. To exercise the updater, point one at a stand-in for GitHub's "latest release" JSON (`tag_name`, and `assets` with `name`, `browser_download_url`, `size` and optionally `digest`); it checks as soon as it starts. The APK it links to must be a debug build with a higher `-PversionCode`:
+
+```bash
+adb shell am start -n dev.streamwhatever.app/.MainActivity --es updateFeed http://localhost:8765/latest.json
+```
 
 ## License
 

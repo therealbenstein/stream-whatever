@@ -102,9 +102,13 @@ jobs:
           START_URL: ${{ inputs.start_url || vars.START_URL }}
           APP_NAME: ${{ inputs.app_name || vars.APP_NAME }}
           APP_ID: ${{ inputs.app_id || vars.APP_ID }}
+          INPUT_APP_ID: ${{ inputs.app_id }}
         run: |
           # versionCode must grow with every build or the TV refuses the update; the run number does.
           args=(assembleRelease "-PversionName=$VERSION" "-PversionCode=$GITHUB_RUN_NUMBER")
+          # The app offers this repository's releases as updates. A manual build with its own
+          # application id is a different app from the one those releases carry, so it follows none.
+          if [ -z "$INPUT_APP_ID" ]; then args+=("-PupdateRepo=$GITHUB_REPOSITORY"); else args+=("-PupdateRepo="); fi
           if [ -n "$START_URL" ]; then args+=("-PstartUrl=$START_URL"); fi
           if [ -n "$APP_NAME" ]; then args+=("-PappName=$APP_NAME"); fi
           if [ -n "$APP_ID" ]; then args+=("-PappId=$APP_ID"); fi

@@ -38,6 +38,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A full-screen WebView for one site, driven by a TV remote.
@@ -81,6 +82,9 @@ class MainActivity : Activity() {
     private var lastBackAt = 0L
     private var lastMoveAt = 0L
     private var toast: Toast? = null
+    private var updater: Updater? = null
+    private var updateBusy = false
+    private var updateDialog: AlertDialog? = null
 
     /** Site of the top-level page, written on the WebView's network thread as each page load starts. */
     @Volatile
@@ -120,8 +124,11 @@ class MainActivity : Activity() {
 
         setUpWebView()
         applyMode(announce = false)
+        updater = Updater.forBuild(this)
+        Updater.clearCache(this)
         if (!loadFromIntent(intent)) loadStartPage()
         webView.postDelayed({ hideLaunchScreen() }, LAUNCH_SCREEN_MAX_MS)   // never leave a slow site stuck behind it
+        checkForUpdateOnLaunch()
     }
 
     /** The launch screen covers the WebView, which is plain black until the first page has something to show. */
@@ -136,6 +143,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         loadFromIntent(intent)
+        if (BuildConfig.DEBUG && intent.hasExtra("updateFeed")) checkForUpdateOnLaunch()
     }
 
     /**
@@ -146,6 +154,7 @@ class MainActivity : Activity() {
         if (BuildConfig.DEBUG) {
             debugHoldKey(intent)
             debugOverlayShift = intent?.getIntExtra("overlay", debugOverlayShift) ?: debugOverlayShift
+            debugUpdateFeed(intent)
         }
         val url = intent?.dataString ?: return false
         if (!isWebUrl(url)) return false
@@ -716,68 +725,54 @@ class MainActivity : Activity() {
             prefs.siteKeys -> "site keys"
             else -> "focus"
         }
-        val items = arrayOf(
-            "Switch to $otherMode mode",
-            "Site URL: " + url.ifBlank { "(not set)" },
-            "D-pad without pointer: " + if (prefs.siteKeys) "site's own key handling" else "focus ring",
-            "Hold Select: " + if (prefs.cornerTap) "tap the player's fullscreen button" else "fullscreen the player",
-            "User agent: " + if (prefs.desktopUserAgent) "desktop" else "device default",
-            "Page width: " + if (prefs.pageWidth == 0) "auto" else "${prefs.pageWidth}px",
-            "Ad blocker: " + if (prefs.adBlock) "on" else "off",
-            "Pop-ups: " + if (prefs.blockPopups) "blocked" else "allowed",
-            "New-tab links to other sites: " + if (prefs.blockOffSiteWindows) "blocked" else "allowed",
-            "Reload page",
-            "Go to start page",
-            "Clear cookies and site data",
-        )
+        // A row that changes a setting reopens the menu so the new value shows.
+        val rows = mutableListOf<Pair<String, () -> Unit>>()
+        fun row(label: String, reopen: Boolean = false, action: () -> Unit) {
+            rows += label to { action(); if (reopen) openSettings() }
+        }
+        row("Switch to $otherMode mode") { toggleMode() }
+        row("Site URL: " + url.ifBlank { "(not set)" }) { askForUrl() }
+        row("D-pad without pointer: " + if (prefs.siteKeys) "site's own key handling" else "focus ring", reopen = true) {
+            prefs.siteKeys = !prefs.siteKeys
+            applyMode(announce = false)
+        }
+        row("Hold Select: " + if (prefs.cornerTap) "tap the player's fullscreen button" else "fullscreen the player", reopen = true) {
+            prefs.cornerTap = !prefs.cornerTap
+        }
+        row("User agent: " + if (prefs.desktopUserAgent) "desktop" else "device default", reopen = true) {
+            prefs.desktopUserAgent = !prefs.desktopUserAgent
+            applyUserAgent()
+            webView.reload()
+        }
+        row("Page width: " + if (prefs.pageWidth == 0) "auto" else "${prefs.pageWidth}px", reopen = true) {
+            prefs.pageWidth = PAGE_WIDTHS[(PAGE_WIDTHS.indexOf(prefs.pageWidth) + 1) % PAGE_WIDTHS.size]
+            webView.reload()
+        }
+        row("Ad blocker: " + if (prefs.adBlock) "on" else "off", reopen = true) {
+            prefs.adBlock = !prefs.adBlock
+            adBlocker.enabled = prefs.adBlock
+            webView.clearCache(false)   // so resources fetched before the switch are requested again
+            webView.reload()
+        }
+        row("Pop-ups: " + if (prefs.blockPopups) "blocked" else "allowed", reopen = true) {
+            prefs.blockPopups = !prefs.blockPopups
+            applyPopupSetting()
+        }
+        row("New-tab links to other sites: " + if (prefs.blockOffSiteWindows) "blocked" else "allowed", reopen = true) {
+            prefs.blockOffSiteWindows = !prefs.blockOffSiteWindows
+        }
+        if (updater != null) {   // builds with no releases to follow have nothing to offer here
+            row("Updates: " + if (prefs.updateCheck) "check when the app starts" else "only when asked", reopen = true) {
+                prefs.updateCheck = !prefs.updateCheck
+            }
+            row("Check for updates now (this is version ${BuildConfig.VERSION_NAME})") { checkForUpdate(asked = true) }
+        }
+        row("Reload page") { webView.reload() }
+        row("Go to start page") { loadStartPage() }
+        row("Clear cookies and site data") { clearSiteData() }
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.app_name) + " settings")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> toggleMode()
-                    1 -> askForUrl()
-                    2 -> {
-                        prefs.siteKeys = !prefs.siteKeys
-                        applyMode(announce = false)
-                        openSettings()
-                    }
-                    3 -> {
-                        prefs.cornerTap = !prefs.cornerTap
-                        openSettings()
-                    }
-                    4 -> {
-                        prefs.desktopUserAgent = !prefs.desktopUserAgent
-                        applyUserAgent()
-                        webView.reload()
-                        openSettings()
-                    }
-                    5 -> {
-                        val next = PAGE_WIDTHS[(PAGE_WIDTHS.indexOf(prefs.pageWidth) + 1) % PAGE_WIDTHS.size]
-                        prefs.pageWidth = next
-                        webView.reload()
-                        openSettings()
-                    }
-                    6 -> {
-                        prefs.adBlock = !prefs.adBlock
-                        adBlocker.enabled = prefs.adBlock
-                        webView.clearCache(false)   // so resources fetched before the switch are requested again
-                        webView.reload()
-                        openSettings()
-                    }
-                    7 -> {
-                        prefs.blockPopups = !prefs.blockPopups
-                        applyPopupSetting()
-                        openSettings()
-                    }
-                    8 -> {
-                        prefs.blockOffSiteWindows = !prefs.blockOffSiteWindows
-                        openSettings()
-                    }
-                    9 -> webView.reload()
-                    10 -> loadStartPage()
-                    11 -> clearSiteData()
-                }
-            }
+            .setItems(rows.map { it.first }.toTypedArray()) { _, which -> rows[which].second() }
             .setNegativeButton("Close", null)
             .show()
     }
@@ -831,6 +826,119 @@ class MainActivity : Activity() {
         say("Cookies and site data cleared")
     }
 
+    // ------------------------------------------------------------------ updates
+
+    /** On its own the app looks for a release when it starts, at most once a day. */
+    private fun checkForUpdateOnLaunch() {
+        if (updater == null || !prefs.updateCheck) return
+        if (System.currentTimeMillis() - prefs.lastUpdateCheck in 0 until UPDATE_CHECK_EVERY_MS) return
+        checkForUpdate(asked = false)
+    }
+
+    /**
+     * Looks up the latest release and offers it if it is newer than this build. [asked] is a check
+     * from the settings menu: it reports every outcome and ignores "skip this version". A check the
+     * app makes by itself stays silent unless there is something to offer.
+     */
+    private fun checkForUpdate(asked: Boolean) {
+        val updater = updater ?: return
+        if (updateBusy) return
+        updateBusy = true
+        if (asked) say("Checking for updates")
+        Thread {
+            val result = runCatching { updater.latest() }
+            runOnUiThread {
+                updateBusy = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val release = result.getOrNull()
+                // Only an answer counts as having checked: with no network at launch, try again next launch.
+                if (release != null && !asked) prefs.lastUpdateCheck = System.currentTimeMillis()
+                if (BuildConfig.DEBUG) Log.i("streamwhatever", "update: latest ${release?.version} ${result.exceptionOrNull()}")
+                when {
+                    release == null -> if (asked) updateFailed("Could not check for updates", result.exceptionOrNull())
+                    !Updater.isNewer(release.version, BuildConfig.VERSION_NAME) ->
+                        if (asked) say("Up to date (version ${BuildConfig.VERSION_NAME})")
+                    !asked && release.version == prefs.skippedVersion -> Unit
+                    else -> offerUpdate(updater, release)
+                }
+            }
+        }.start()
+    }
+
+    private fun offerUpdate(updater: Updater, release: Updater.Release) {
+        pointer.releaseKeys()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Update available")
+            .setMessage(
+                "Version ${release.version} of ${getString(R.string.app_name)} is out. This is version ${BuildConfig.VERSION_NAME}.\n\n" +
+                    "The app closes while the update installs. Open it again afterwards.",
+            )
+            .setPositiveButton("Update") { _, _ -> downloadUpdate(updater, release) }
+            .setNeutralButton("Skip this version") { _, _ -> prefs.skippedVersion = release.version }
+            .setNegativeButton("Later", null)
+            .show()
+        updateDialog = dialog
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus()
+    }
+
+    /** Download, check that it really is an update for this install, then let the system installer ask. */
+    private fun downloadUpdate(updater: Updater, release: Updater.Release) {
+        updateBusy = true
+        val cancelled = AtomicBoolean(false)
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Updating to version ${release.version}")
+            .setMessage("Downloading")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelled.set(true) }
+            .show()
+        updateDialog = progress
+        fun end(title: String?, error: Throwable?) = runOnUiThread {
+            updateBusy = false
+            if (progress.isShowing) progress.dismiss()
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (title != null) updateFailed(title, error) else if (error == null) say("Update cancelled")
+        }
+        Thread {
+            try {
+                val file = updater.download(release, { percent -> runOnUiThread { progress.setMessage("Downloading $percent%") } }, cancelled::get)
+                if (file == null) {
+                    end(null, null)
+                    return@Thread
+                }
+                updater.check(file)
+                runOnUiThread {
+                    progress.setMessage("Waiting for the system installer")
+                    progress.getButton(AlertDialog.BUTTON_NEGATIVE).visibility = View.GONE   // past the point of cancelling here
+                }
+                updater.install(file) { problem -> end(if (problem == null) null else "Update not installed", problem?.let(::Exception)) }
+            } catch (e: Exception) {
+                end("Update failed", e)
+            }
+        }.start()
+    }
+
+    private fun updateFailed(title: String, error: Throwable?) {
+        if (BuildConfig.DEBUG) Log.i("streamwhatever", "update: $title: $error")
+        val reason = when (error) {
+            null -> "Unknown error."
+            is Updater.UpdateException -> error.message
+            is java.io.IOException -> "No connection to the update server (${error.message ?: error.javaClass.simpleName})."
+            else -> error.message ?: error.javaClass.simpleName
+        }
+        updateDialog = AlertDialog.Builder(this).setTitle(title).setMessage(reason).setPositiveButton("OK", null).show()
+    }
+
+    /**
+     * Debug builds only: `--es updateFeed <url>` follows that feed instead of GitHub (debug builds
+     * follow none otherwise) and checks it now. The feed is GitHub's "latest release" JSON.
+     */
+    private fun debugUpdateFeed(intent: Intent?) {
+        val feed = intent?.getStringExtra("updateFeed") ?: return
+        updater?.close()
+        updater = Updater(this, feed, downloadPrefix = null)
+        prefs.lastUpdateCheck = 0L
+    }
+
     // ------------------------------------------------------------------ lifecycle
 
     override fun onResume() {
@@ -852,6 +960,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        updateDialog?.let { if (it.isShowing) it.dismiss() }
+        updater?.close()
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()
         super.onDestroy()
@@ -883,6 +993,7 @@ class MainActivity : Activity() {
         const val LAUNCH_SCREEN_FADE_MS = 200L
         const val LAUNCH_SCREEN_MAX_MS = 15_000L
         const val MAX_OVERLAY_NUDGES = 4
+        const val UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000L
         val PAGE_WIDTHS = listOf(0, 1280, 1920)
     }
 }

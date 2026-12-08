@@ -10,6 +10,12 @@ val startUrl = (project.findProperty("startUrl") as String?) ?: ""
 val appName = (project.findProperty("appName") as String?) ?: "stream-whatever"
 val appId = (project.findProperty("appId") as String?) ?: "dev.streamwhatever.app"
 
+// The GitHub repository (owner/name) whose releases the app offers as updates; blank turns the
+// updater off. An app with its own id cannot be updated by this repository's APK, so it gets none
+// unless one is named: -PupdateRepo=owner/name
+val updateRepo = (project.findProperty("updateRepo") as String?)
+    ?: if (appId == "dev.streamwhatever.app") "therealbenstein/stream-whatever" else ""
+
 // Release builds: ./gradlew assembleRelease -PversionName=1.2.0 -PversionCode=12
 val appVersionName = (project.findProperty("versionName") as String?) ?: "1.0"
 val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
@@ -37,6 +43,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("String", "START_URL", "\"$startUrl\"")
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         resValue("string", "app_name", appName)
     }
 
