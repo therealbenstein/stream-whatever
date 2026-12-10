@@ -145,6 +145,7 @@ class FocusController(
                     call("setEnabled($enabled)", retry = false) { call(expression, retry = false, callback) }
                 }
             } else {
+                if (result.startsWith("__err:")) ErrorLog.add("Focus script error in $expression: ${result.removePrefix("__err:")}")
                 callback(result)
             }
         }

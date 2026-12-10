@@ -59,6 +59,7 @@ class AdBlocker(private val openList: () -> InputStream) {
             val list = try {
                 openList().use { parse(it) }
             } catch (e: Exception) {
+                ErrorLog.add("The ad block list could not be read", e)
                 emptySet()   // a missing or unreadable list must never break page loads
             }
             loaded = list

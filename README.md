@@ -71,6 +71,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 - **New-tab links to other sites**: `blocked` (default) or `allowed`.
 - **Updates**: `check when the app starts` (default) or `only when asked`. See "Updates" below.
 - **Check for updates now**: also shows the installed version.
+- **Error log**: shows what has gone wrong, with the number of lines it holds. See "Error log" below.
 - **Reload**, **Go to start page**, **Clear cookies and site data**.
 
 ## Behaviour worth knowing
@@ -90,6 +91,13 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
   - The address is wrong, or the network (ISP, router, DNS filter) blocks the site.
   - The device does not trust the site's certificate. Devices older than Android 7.1, which includes Fire OS 5, do not know the certificate authorities that Let's Encrypt and others now use, so many HTTPS sites fail there. The app never loads a page past a certificate error.
 - **Cloudflare's "Verify you are human" box.** Focus mode can reach it (it lives in a closed shadow root that page script cannot see into, so it is found through the hidden form field next to it) and Select taps its checkbox. If Cloudflare keeps asking, set **User agent** to the device's own: the `desktop` user agent says desktop Linux while the WebView's client hints, which Cloudflare asks for, still say Android.
+- **Error log.** The app keeps a log of what goes wrong and shows it under Settings, opened at the newest entry (Up scrolls back; `Clear` empties it). It records:
+  - crashes, with the full stack trace
+  - pages that did not load, with the address and the reason
+  - script errors on pages (at most 20 per page, with the script's address and line), which is often what is behind a page that stays blank on an old WebView
+  - a renderer that died, failed updates and update checks, and an ad block list that could not be read
+
+  Each run's entries start with a line giving the app version, device, Android version and WebView version. The log is a text file in the app's private storage (`files/error-log.txt`); nothing in it is sent anywhere. It holds 2,000 lines at most: when an entry takes it past that, the oldest lines are dropped, down to the newest 1,500. It contains the addresses of pages that failed, so read it before sharing a photo of it.
 - **Non-web links** (`intent://`, `market://`, ...) are ignored.
 - **Clicks are native taps**, not JS `click()`, so they count as user gestures and work inside cross-origin iframes.
 - **Focus mode cannot see inside cross-origin iframes.** An embedded player is one focusable box: Select taps its centre (usually play/pause). Use pointer mode for other controls inside it. When an iframe is fullscreen, D-pad keys are passed to it.
@@ -113,6 +121,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 | `.../SiteMatcher.kt` | Same-site check for the pop-up filter and the ad blocker |
 | `.../AdBlocker.kt` + `assets/adblock-hosts.txt` | Ad blocker: host list and matcher |
 | `scripts/update-blocklist.sh` | Refreshes `adblock-hosts.txt` from oisd small |
+| `.../ErrorLog.kt` | The error log: crash handler, the log file and its 2,000-line limit |
 | `.../Updater.kt` | Self-update: reads the latest GitHub release, downloads and checks its APK, hands it to the system installer |
 | `.github/workflows/release.yml` | Builds and signs the APK; a `v*` tag publishes it as a GitHub Release |
 | `assets/welcome.html` | First-run page; also a test fixture for both modes |
@@ -142,6 +151,12 @@ Debug builds follow no releases. To exercise the updater, point one at a stand-i
 
 ```bash
 adb shell am start -n dev.streamwhatever.app/.MainActivity --es updateFeed http://localhost:8765/latest.json
+```
+
+To put a crash with a stack trace in the error log, ask a debug build for one:
+
+```bash
+adb shell am start -n dev.streamwhatever.app/.MainActivity --ez crash true
 ```
 
 ## License

@@ -7,6 +7,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -40,6 +41,8 @@ import android.webkit.WebViewClient
 import android.widget.AbsoluteLayout
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -91,6 +94,10 @@ class MainActivity : Activity() {
     private var updateBusy = false
     private var updateDialog: AlertDialog? = null
 
+    /** Script errors logged for the page on screen; a page that throws in a loop must not fill the log. */
+    private var scriptErrorsLogged = 0
+    private var lastScriptError = ""
+
     /** Site of the top-level page, written on the WebView's network thread as each page load starts. */
     @Volatile
     private var pageSite: String? = null
@@ -101,6 +108,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ErrorLog.install(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = Prefs(this)
         adBlocker = AdBlocker { assets.open(BLOCKLIST_ASSET) }
@@ -164,6 +172,9 @@ class MainActivity : Activity() {
             debugHoldKey(intent)
             debugOverlayShift = intent?.getIntExtra("overlay", debugOverlayShift) ?: debugOverlayShift
             debugUpdateFeed(intent)
+            if (intent?.getBooleanExtra("crash", false) == true) {
+                webView.post { throw IllegalStateException("Crash requested with --ez crash true") }
+            }
         }
         val url = intent?.dataString ?: return false
         if (!isWebUrl(url)) return false
@@ -182,6 +193,7 @@ class MainActivity : Activity() {
 
         webView.settings.apply {
             defaultUserAgent = userAgentString
+            ErrorLog.webViewVersion = Regex("Chrome/([\\d.]+)").find(defaultUserAgent)?.groupValues?.get(1)
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
@@ -225,7 +237,11 @@ class MainActivity : Activity() {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
 
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = applyPageWidth()
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                scriptErrorsLogged = 0
+                lastScriptError = ""
+                applyPageWidth()
+            }
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 pageLoading = false
@@ -241,6 +257,8 @@ class MainActivity : Activity() {
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                val how = if (Build.VERSION.SDK_INT >= 26 && detail?.didCrash() == false) "was killed by the system" else "crashed"
+                ErrorLog.add("The page renderer $how at ${view.url}")
                 recreate()   // the WebView is unusable once its renderer has died
                 return true
             }
@@ -337,6 +355,7 @@ class MainActivity : Activity() {
             // Some vendor WebViews (Fire OS) do not copy the page console to logcat. Debug builds do it here:
             //   adb logcat -s streamwhatever
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) logScriptError(message)
                 if (!BuildConfig.DEBUG) return false
                 Log.i("streamwhatever", "console: ${message.message()} (${message.sourceId()}:${message.lineNumber()})")
                 return true
@@ -385,6 +404,7 @@ class MainActivity : Activity() {
 
     private fun showLoadError(url: String?, code: Int, description: String?) {
         if (BuildConfig.DEBUG) Log.i("streamwhatever", "load error $code $description")
+        ErrorLog.add("Page did not load: $description ($code) at $url")
         val reason = when (code) {
             WebViewClient.ERROR_HOST_LOOKUP ->
                 "The address was not found. Check the spelling and the network connection. Some networks block sites this way."
@@ -418,7 +438,19 @@ class MainActivity : Activity() {
             else -> "The site's security certificate is not valid."
         }
         val issuer = error.certificate?.issuedBy?.dName
-        showErrorPage(error.url, reason, "certificate error ${error.primaryError}" + if (issuer != null) ", issued by $issuer" else "")
+        val detail = "certificate error ${error.primaryError}" + if (issuer != null) ", issued by $issuer" else ""
+        ErrorLog.add("Page did not load: $detail at ${error.url}")
+        showErrorPage(error.url, reason, detail)
+    }
+
+    /** At most [MAX_SCRIPT_ERRORS_PER_PAGE] per page, and not the same one twice in a row. */
+    private fun logScriptError(message: ConsoleMessage) {
+        val text = "${message.message()} (${message.sourceId()}:${message.lineNumber()})"
+        if (text == lastScriptError || scriptErrorsLogged >= MAX_SCRIPT_ERRORS_PER_PAGE) return
+        lastScriptError = text
+        scriptErrorsLogged++
+        ErrorLog.add("Script error: $text")
+        if (scriptErrorsLogged == MAX_SCRIPT_ERRORS_PER_PAGE) ErrorLog.add("Further script errors on this page are not logged")
     }
 
     /** `assets/error.html` reads what to show from its fragment; "Try again" comes back through [shouldBlock]. */
@@ -876,6 +908,8 @@ class MainActivity : Activity() {
             }
             row("Check for updates now (this is version ${BuildConfig.VERSION_NAME})") { checkForUpdate(asked = true) }
         }
+        val logLines = ErrorLog.lineCount()
+        row("Error log (" + if (logLines == 0) "empty)" else "$logLines lines)") { showErrorLog() }
         row("Reload page") { webView.reload() }
         row("Go to start page") { loadStartPage() }
         row("Clear cookies and site data") { clearSiteData() }
@@ -884,6 +918,44 @@ class MainActivity : Activity() {
             .setItems(rows.map { it.first }.toTypedArray()) { _, which -> rows[which].second() }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    /** The log as it is on disk, oldest first, opened at the newest end. Up scrolls back; Down at the end reaches the buttons. */
+    private fun showErrorLog() {
+        val text = ErrorLog.read()
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val body = TextView(this).apply {
+            this.text = text.ifEmpty { "Nothing has been logged." }
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(body)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            nextFocusDownId = android.R.id.button1   // Close, not Clear, when Down runs off the end of the log
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Error log")
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+        if (text.isNotEmpty()) {
+            builder.setNeutralButton("Clear") { _, _ ->
+                ErrorLog.clear()
+                say("Error log cleared")
+            }
+        }
+        val dialog = builder.show()
+        if (text.isNotEmpty()) {
+            // Stack traces are wide: use most of the screen instead of the narrow default.
+            val screen = resources.displayMetrics
+            dialog.window?.setLayout((screen.widthPixels * 0.9).toInt(), (screen.heightPixels * 0.9).toInt())
+        }
+        scroll.post {
+            scroll.scrollTo(0, body.height)
+            scroll.requestFocus()
+        }
     }
 
     private fun askForUrl() {
@@ -963,6 +1035,8 @@ class MainActivity : Activity() {
                 // Only an answer counts as having checked: with no network at launch, try again next launch.
                 if (release != null && !asked) prefs.lastUpdateCheck = System.currentTimeMillis()
                 if (BuildConfig.DEBUG) Log.i("streamwhatever", "update: latest ${release?.version} ${result.exceptionOrNull()}")
+                // A check nobody asked for fails quietly; with no network that is every launch, so one line is enough.
+                if (!asked) result.exceptionOrNull()?.let { ErrorLog.add("Update check failed", it, trace = false) }
                 when {
                     release == null -> if (asked) updateFailed("Could not check for updates", result.exceptionOrNull())
                     !Updater.isNewer(release.version, BuildConfig.VERSION_NAME) ->
@@ -1028,6 +1102,7 @@ class MainActivity : Activity() {
 
     private fun updateFailed(title: String, error: Throwable?) {
         if (BuildConfig.DEBUG) Log.i("streamwhatever", "update: $title: $error")
+        ErrorLog.add(title, error)
         val reason = when (error) {
             null -> "Unknown error."
             is Updater.UpdateException -> error.message
@@ -1105,6 +1180,7 @@ class MainActivity : Activity() {
         const val LAUNCH_SCREEN_MAX_MS = 15_000L
         const val MAX_OVERLAY_NUDGES = 4
         const val UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000L
+        const val MAX_SCRIPT_ERRORS_PER_PAGE = 20
         val PAGE_WIDTHS = listOf(0, 1280, 1920)
     }
 }
