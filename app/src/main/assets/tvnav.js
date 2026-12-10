@@ -26,6 +26,14 @@
   ].join(',');
 
   var NO_AUTOFOCUS = /^(INPUT|TEXTAREA|SELECT|IFRAME)$/;
+
+  // Cloudflare's "Verify you are human" box is an iframe inside a closed shadow root, which page
+  // script cannot see into. What it can see is the hidden form field the box fills in; the box is
+  // the element next to that. Its checkbox is at the left end, and the box itself is 300px wide
+  // even when the element holding it is stretched across the page.
+  var WIDGET_FIELD = 'input[name="cf-turnstile-response"]';
+  var WIDGET_WIDTH = 300;
+  var WIDGET_CHECKBOX_X = 30;
   var HEURISTIC_BUDGET = 6000;   // max getComputedStyle() calls per scan for cursor:pointer nodes
   var CACHE_MS = 2000;
   var RING_PAD = 4;
@@ -81,6 +89,9 @@
 
   function rectOf(el) {
     var r = el.getBoundingClientRect();
+    if (el.__tvnavWidget && r.width > WIDGET_WIDTH) {
+      return { left: r.left, top: r.top, right: r.left + WIDGET_WIDTH, bottom: r.bottom, width: WIDGET_WIDTH, height: r.height };
+    }
     if ((r.width < 4 || r.height < 4) && el.firstElementChild) {
       // Inline <a> wrapping a block or image: use the children's box instead.
       var l = Infinity, t = Infinity, rt = -Infinity, b = -Infinity, kids = el.children;
@@ -167,6 +178,14 @@
         if (el.shadowRoot) walk(el.shadowRoot);
       }
     })(fs || document);
+
+    var fields = (fs || document).querySelectorAll(WIDGET_FIELD);
+    for (var j = 0; j < fields.length; j++) {
+      var box = fields[j].previousElementSibling || fields[j].parentElement;
+      if (!box) continue;
+      box.__tvnavWidget = true;
+      if (out.indexOf(box) < 0) out.push(box);
+    }
 
     cache = out; cacheAt = now; dirty = false;
     return out;
@@ -501,10 +520,12 @@
     }
     var r = rectOf(current);
     if (!inViewport(r)) { setCurrent(current); return 'focused'; }
-    var pt = hitPoint(current, r) || {
-      x: (Math.max(r.left, 0) + Math.min(r.right, vw())) / 2,
-      y: (Math.max(r.top, 0) + Math.min(r.bottom, vh())) / 2
-    };
+    var pt = current.__tvnavWidget
+      ? { x: r.left + Math.min(WIDGET_CHECKBOX_X, r.width / 2), y: (r.top + r.bottom) / 2 }
+      : hitPoint(current, r) || {
+        x: (Math.max(r.left, 0) + Math.min(r.right, vw())) / 2,
+        y: (Math.max(r.top, 0) + Math.min(r.bottom, vh())) / 2
+      };
     // Map layout-viewport px to a fraction of what is on screen.
     var vv = window.visualViewport;
     var fx = vv ? (pt.x - vv.offsetLeft) / vv.width : pt.x / vw();

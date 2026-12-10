@@ -86,6 +86,10 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
   - An update can only replace an install signed with the same key, so this works for the APKs from the Releases page, not for a debug build you installed over ADB (debug builds do not check at all). To switch, uninstall and install the release once.
   - Nothing is sent but the request itself. The check is one unauthenticated call to `api.github.com`.
   - A per-site build with its own `appId` follows no releases unless you name a repository whose releases carry that app: `-PupdateRepo=owner/name`. `-PupdateRepo=` turns the updater off. The release workflow passes the repository it runs in, so a fork's releases update from the fork.
+- **Pages that fail to load** show an error page with the address, the reason and the technical code, plus `Try again` and `Settings`, instead of a black screen. Back skips over it to the page before. The usual reasons:
+  - The address is wrong, or the network (ISP, router, DNS filter) blocks the site.
+  - The device does not trust the site's certificate. Devices older than Android 7.1, which includes Fire OS 5, do not know the certificate authorities that Let's Encrypt and others now use, so many HTTPS sites fail there. The app never loads a page past a certificate error.
+- **Cloudflare's "Verify you are human" box.** Focus mode can reach it (it lives in a closed shadow root that page script cannot see into, so it is found through the hidden form field next to it) and Select taps its checkbox. If Cloudflare keeps asking, set **User agent** to the device's own: the `desktop` user agent says desktop Linux while the WebView's client hints, which Cloudflare asks for, still say Android.
 - **Non-web links** (`intent://`, `market://`, ...) are ignored.
 - **Clicks are native taps**, not JS `click()`, so they count as user gestures and work inside cross-origin iframes.
 - **Focus mode cannot see inside cross-origin iframes.** An embedded player is one focusable box: Select taps its centre (usually play/pause). Use pointer mode for other controls inside it. When an iframe is fullscreen, D-pad keys are passed to it.
@@ -112,6 +116,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 | `.../Updater.kt` | Self-update: reads the latest GitHub release, downloads and checks its APK, hands it to the system installer |
 | `.github/workflows/release.yml` | Builds and signs the APK; a `v*` tag publishes it as a GitHub Release |
 | `assets/welcome.html` | First-run page; also a test fixture for both modes |
+| `assets/error.html` | Shown when a page fails to load; `MainActivity` passes the reason in the URL fragment |
 | `res/drawable/ic_launcher.xml`, `banner.xml` | Launcher icon and TV banner |
 | `res/drawable/logo.xml`, `launch_screen.xml` | Logo and the launch screen built from it (`drawable-v23` centres it on any screen) |
 

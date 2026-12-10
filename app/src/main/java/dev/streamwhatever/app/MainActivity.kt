@@ -1,12 +1,15 @@
 package dev.streamwhatever.app
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
@@ -25,7 +28,9 @@ import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -89,6 +94,10 @@ class MainActivity : Activity() {
     /** Site of the top-level page, written on the WebView's network thread as each page load starts. */
     @Volatile
     private var pageSite: String? = null
+
+    /** true from the request for a new page until that page has something to show. */
+    @Volatile
+    private var pageLoading = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -207,6 +216,7 @@ class MainActivity : Activity() {
                 if (request.isForMainFrame) {
                     // The page the user is going to is never blocked; remember its site for the check below.
                     pageSite = SiteMatcher.site(url.toString())
+                    pageLoading = true
                     return null
                 }
                 if (!adBlocker.blocks(url, wait = true)) return null
@@ -218,11 +228,13 @@ class MainActivity : Activity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = applyPageWidth()
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
+                pageLoading = false
                 applyPageWidth()
                 hideLaunchScreen()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                pageLoading = false
                 applyPageWidth()
                 hideLaunchScreen()   // Android 5 has no onPageCommitVisible
                 focusNav.onPageLoaded()
@@ -231,6 +243,26 @@ class MainActivity : Activity() {
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
                 recreate()   // the WebView is unusable once its renderer has died
                 return true
+            }
+
+            // A page that fails to load would otherwise leave the screen black: WebView's own error
+            // page has dark text, and a refused certificate shows nothing at all.
+            @TargetApi(Build.VERSION_CODES.M)
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    showLoadError(request.url.toString(), error.errorCode, error.description?.toString())
+                }
+            }
+
+            @Deprecated("Only called below API 23, and only for the page itself")
+            override fun onReceivedError(view: WebView, errorCode: Int, description: String?, failingUrl: String?) =
+                showLoadError(failingUrl, errorCode, description)
+
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                // The callback does not say whether this is the page or something on it. Nothing on
+                // a page is fetched before the page itself has arrived, so until then it is the page.
+                if (pageLoading) showCertificateError(error)
             }
         }
 
@@ -321,7 +353,11 @@ class MainActivity : Activity() {
     /** true = do not navigate. Keeps the wrapper on web content and off intent:// and market:// links. */
     private fun shouldBlock(url: String): Boolean {
         if (url.startsWith(SETTINGS_URL)) {
-            if (webView.url == WELCOME_URL) openSettings()
+            if (webView.url == WELCOME_URL || isErrorPage(webView.url)) openSettings()
+            return true
+        }
+        if (url.startsWith(RETRY_URL)) {
+            failedUrl(webView.url)?.let { webView.loadUrl(it) }
             return true
         }
         return !(isWebUrl(url) || url.startsWith("about:") || url.startsWith("blob:") ||
@@ -343,6 +379,79 @@ class MainActivity : Activity() {
     private fun loadStartPage() {
         val url = prefs.startUrl
         webView.loadUrl(if (url.isBlank()) WELCOME_URL else url)
+    }
+
+    // ------------------------------------------------------------------ load errors
+
+    private fun showLoadError(url: String?, code: Int, description: String?) {
+        if (BuildConfig.DEBUG) Log.i("streamwhatever", "load error $code $description")
+        val reason = when (code) {
+            WebViewClient.ERROR_HOST_LOOKUP ->
+                "The address was not found. Check the spelling and the network connection. Some networks block sites this way."
+            WebViewClient.ERROR_CONNECT ->
+                "Could not connect to the site. It may be down, or blocked on this network."
+            WebViewClient.ERROR_TIMEOUT -> "The site took too long to answer."
+            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE ->
+                "A secure connection to the site could not be set up. The network may be blocking it, " +
+                    "or the site may need a newer system than this device has."
+            WebViewClient.ERROR_REDIRECT_LOOP -> "The site keeps redirecting to itself."
+            else -> "The site could not be loaded."
+        }
+        showErrorPage(url, reason, description)
+    }
+
+    private fun showCertificateError(error: SslError) {
+        if (BuildConfig.DEBUG) Log.i("streamwhatever", "certificate error ${error.primaryError}")
+        val reason = when (error.primaryError) {
+            SslError.SSL_UNTRUSTED ->
+                "This device does not trust the site's security certificate." +
+                    // Android 7.1 is the first with the roots that Let's Encrypt certificates now need.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
+                        " Devices this old (before Android 7.1, which includes Fire OS 5) do not know the certificate " +
+                            "authorities that many sites now use, and the app cannot add them."
+                    } else {
+                        ""
+                    }
+            SslError.SSL_EXPIRED, SslError.SSL_NOTYETVALID, SslError.SSL_DATE_INVALID ->
+                "The site's security certificate is not valid today. Check the date and time on this device."
+            SslError.SSL_IDMISMATCH -> "The site's security certificate belongs to a different address."
+            else -> "The site's security certificate is not valid."
+        }
+        val issuer = error.certificate?.issuedBy?.dName
+        showErrorPage(error.url, reason, "certificate error ${error.primaryError}" + if (issuer != null) ", issued by $issuer" else "")
+    }
+
+    /** `assets/error.html` reads what to show from its fragment; "Try again" comes back through [shouldBlock]. */
+    private fun showErrorPage(url: String?, reason: String, detail: String?) {
+        if (url == null || !isWebUrl(url)) return
+        val page = "$ERROR_URL#u=${Uri.encode(url)}&r=${Uri.encode(reason)}&d=${Uri.encode(detail ?: "")}"
+        // Not from inside the callback: the failed load is still being torn down there.
+        webView.post { webView.loadUrl(page) }
+    }
+
+    private fun isErrorPage(url: String?) = url != null && url.startsWith(ERROR_URL)
+
+    /** The address an error page is about. */
+    private fun failedUrl(errorPage: String?): String? {
+        if (!isErrorPage(errorPage)) return null
+        val encoded = errorPage!!.substringAfter("#u=", "").substringBefore('&')
+        return Uri.decode(encoded).takeIf { isWebUrl(it) }
+    }
+
+    /**
+     * How far Back goes: over error pages, and over the failed load an error page sits on, which
+     * would only fail again and bring the error page straight back. 0 = there is nothing before.
+     */
+    private fun backSteps(): Int {
+        val history = webView.copyBackForwardList()
+        val current = history.currentIndex
+        for (i in current - 1 downTo 0) {
+            val url = history.getItemAtIndex(i).url
+            val next = history.getItemAtIndex(i + 1).url
+            if (isErrorPage(url) || url == failedUrl(next)) continue
+            return current - i
+        }
+        return 0
     }
 
     private fun applyUserAgent() {
@@ -677,7 +786,7 @@ class MainActivity : Activity() {
     private fun onBack() {
         when {
             customView != null -> exitFullscreen()
-            webView.canGoBack() -> webView.goBack()
+            backSteps() > 0 -> webView.goBackOrForward(-backSteps())
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackAt < 2500) {
@@ -984,7 +1093,9 @@ class MainActivity : Activity() {
 
     private companion object {
         const val WELCOME_URL = "file:///android_asset/welcome.html"
+        const val ERROR_URL = "file:///android_asset/error.html"
         const val SETTINGS_URL = "streamwhatever://settings"
+        const val RETRY_URL = "streamwhatever://retry"
         const val BLOCKLIST_ASSET = "adblock-hosts.txt"
         const val LONG_PRESS_MS = 600L
         const val REPEAT_MS = 110L
