@@ -9,6 +9,17 @@ Two ways to drive a page, switched with the Menu button (or hold Back on remotes
 
 If you enjoy it, consider a tip! [buymeacoffee.com/therealmrben](https://www.buymeacoffee.com/therealmrben)
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Logo on a black screen](screenshots/01-loading.png)<br>The launch screen, shown until the first page appears | ![Welcome page listing the remote's buttons](screenshots/02-welcome.png)<br>The first-run page, shown until a site is set |
+| ![Wikipedia article with a highlight ring around a link](screenshots/03-focus-mode.png)<br>Focus mode: the ring moves between links and controls | ![Mouse cursor over a video on the same article](screenshots/04-pointer-mode.png)<br>Pointer mode: the D-pad moves a cursor |
+| ![Video playing in a dialog on the page](screenshots/05-player.png)<br>A video playing in the site's own player | ![The same video filling the screen](screenshots/06-fullscreen.png)<br>Hold Select: the player fills the screen |
+| ![Settings menu over the welcome page](screenshots/07-settings.png)<br>Settings, opened by holding Menu or Back | |
+
+The site shown is Wikipedia's article on *Big Buck Bunny*. The film is (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org, licensed under Creative Commons Attribution.
+
 ## Remote
 
 | Button | Action |
@@ -128,6 +139,7 @@ adb shell am start -n dev.streamwhatever.app/.MainActivity -d https://example.co
 | `assets/error.html` | Shown when a page fails to load; `MainActivity` passes the reason in the URL fragment |
 | `res/drawable/ic_launcher.xml`, `banner.xml` | Launcher icon and TV banner |
 | `res/drawable/logo.xml`, `launch_screen.xml` | Logo and the launch screen built from it (`drawable-v23` centres it on any screen) |
+| `screenshots/` | The images in the Screenshots section above |
 
 ## Debugging
 
